@@ -8,6 +8,7 @@
 //! `restore` opens it, `settings`, `update` pretends there is a new version, `find` also searches a replacement, `review` also plans the installation
 //! and `install` REALLY INSTALLS its missing programs.
 //! `shell` opens the shell setup, `shell-end` its lower part and `shell-review` its steps.
+//! `shell-remove` and `shell-remove-review` do the same for removing, with `RESEED_MOCK`.
 //! `RESEED_THEME=light|dark` overrides the system theme.
 //! `RESEED_MOCK=1` shows made-up programs instead of the installed ones, see `mock.rs`. Of the
 //! scenes with a backup, only `restore` and `review` work with it.
@@ -76,6 +77,13 @@ pub fn scene(app: &mut App) -> Task<Message> {
                 }
                 _ => open,
             }
+        }
+        Ok(scene @ ("shell-remove" | "shell-remove-review")) if mock::wanted() => {
+            mock::open_shell_removal(app);
+            if scene == "shell-remove-review" {
+                let _ = app.update(Message::ShellRemoveReview);
+            }
+            Task::none()
         }
         Ok("restore") => app.update(Message::Open(file())),
         Ok("find") => {

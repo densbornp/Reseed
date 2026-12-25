@@ -24,6 +24,7 @@ pub enum Icon {
     Settings,
     Link,
     Terminal,
+    Trash,
 }
 
 impl Icon {
@@ -57,6 +58,9 @@ impl Icon {
             Self::Check => r#"<path d="M20 6 9 17l-5-5"/>"#,
             Self::Link => {
                 r#"<path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>"#
+            }
+            Self::Trash => {
+                r#"<path d="M4.500 7h15M9.500 7V4.500h5V7M6.500 7l.8 12.500h9.400L17.500 7M10.300 10.500v5.500M13.700 10.500v5.500"/>"#
             }
             Self::Terminal => {
                 r#"<rect x="3" y="4.500" width="18" height="15" rx="2"/><path d="m7 9.500 3 2.500-3 2.500M12.500 15H17"/>"#

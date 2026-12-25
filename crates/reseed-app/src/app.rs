@@ -17,7 +17,7 @@ use reseed_core::manager::Found;
 use reseed_core::model::{Origin, Program, Source};
 use reseed_core::restore::{self, Action, Step, Work};
 use reseed_core::scan::{ScanError, installed_packages, scan};
-use reseed_core::shell::{self, Choice, Offers, State as ShellState};
+use reseed_core::shell::{self, Choice, Offers, Part, State as ShellState};
 use reseed_core::system::System;
 use reseed_core::update::{self, Update};
 
@@ -59,8 +59,19 @@ pub enum Show {
     Installed,
 }
 
+/// What a list of steps is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Job {
+    /// Installs from a backup.
+    Restore,
+    ShellSetup,
+    ShellRemoval,
+}
+
 /// What covers the window.
 pub enum Dialog {
+    /// Choosing which parts of the shell setup to remove.
+    ShellRemoval,
     /// Options for a new backup.
     Options {
         include_files: bool,
@@ -72,8 +83,7 @@ pub enum Dialog {
     Review {
         steps: Vec<Step>,
         chosen: Vec<usize>,
-        /// The steps set up the shell and don't come from a backup.
-        shell: bool,
+        job: Job,
     },
     Installing(Install),
     /// Searching a package to install instead of a missing one.
@@ -129,8 +139,7 @@ pub struct Install {
     pub fraction: f32,
     pub stop: Stop,
     pub finished: bool,
-    /// The steps set up the shell and don't come from a backup.
-    pub shell: bool,
+    pub job: Job,
 }
 
 /// The page that sets up the shell.
@@ -140,6 +149,8 @@ pub struct Shell {
     /// `None` until known.
     pub offers: Option<Offers>,
     pub choice: Choice,
+    /// Chosen in [`Dialog::ShellRemoval`].
+    pub remove: HashSet<Part>,
     /// Search text for fonts.
     pub query: String,
 }
@@ -247,6 +258,10 @@ pub enum Message {
     ShellFont(String),
     ShellSearch(String),
     ShellReview,
+    /// Asks what to remove.
+    ShellRemove,
+    ShellPart(Part),
+    ShellRemoveReview,
     /// Opens a web page in the browser.
     Browse(String),
     /// The same for a link in the description of a new version.
@@ -355,6 +370,7 @@ impl App {
                     default_shell: true,
                     ..Choice::default()
                 },
+                remove: HashSet::new(),
                 query: String::new(),
             },
             config,
@@ -665,10 +681,11 @@ impl App {
             }
             Message::Review => Task::none(),
             Message::Retry => {
-                if matches!(&self.dialog, Some(Dialog::Installing(i)) if i.shell) {
-                    self.review_shell();
-                } else {
-                    self.review(self.still_missing());
+                match &self.dialog {
+                    Some(Dialog::Installing(i)) if i.job != Job::Restore => {
+                        self.review_shell(i.job);
+                    }
+                    _ => self.review(self.still_missing()),
                 }
                 Task::none()
             }
@@ -684,7 +701,7 @@ impl App {
                 let mut shell = Task::none();
                 if let Some(Dialog::Installing(install)) = &mut self.dialog {
                     install.finished = true;
-                    if install.shell {
+                    if install.job != Job::Restore {
                         // Chosen fonts are cleared once they are found.
                         let preset = |(step, state): &(Step, StepState)| {
                             matches!(step.work, Work::Shell(shell::Task::Preset { .. }))
@@ -692,6 +709,10 @@ impl App {
                         };
                         if install.steps.iter().any(preset) {
                             self.shell.choice.preset = None;
+                        }
+                        if install.job == Job::ShellRemoval {
+                            // Starship may have to be downloaded again.
+                            self.shell.offers = None;
                         }
                         self.shell.state = None;
                         shell = self.read_shell();
@@ -826,6 +847,9 @@ impl App {
                     return Task::none();
                 };
                 self.shell.choice.fonts.retain(|f| !state.fonts.contains(f));
+                let left = shell::removable(state, &self.system);
+                let left = |part: &Part| left.iter().any(|(p, _)| p == part);
+                self.shell.remove.retain(left);
                 let complete = |o: &Offers| o.presets.is_ok() && o.fonts.is_ok();
                 if self.shell.offers.as_ref().is_some_and(complete) {
                     return Task::none();
@@ -863,7 +887,27 @@ impl App {
             }
             Message::ShellReview => {
                 if self.dialog.is_none() {
-                    self.review_shell();
+                    self.review_shell(Job::ShellSetup);
+                }
+                Task::none()
+            }
+            Message::ShellRemove => {
+                if self.dialog.is_none() && !self.shell_parts().is_empty() {
+                    self.shell.remove.clear();
+                    self.dialog = Some(Dialog::ShellRemoval);
+                }
+                Task::none()
+            }
+            Message::ShellPart(part) => {
+                let chosen = &mut self.shell.remove;
+                if !chosen.remove(&part) {
+                    chosen.insert(part);
+                }
+                Task::none()
+            }
+            Message::ShellRemoveReview => {
+                if matches!(self.dialog, Some(Dialog::ShellRemoval)) {
+                    self.review_shell(Job::ShellRemoval);
                 }
                 Task::none()
             }
@@ -1126,7 +1170,7 @@ impl App {
             self.dialog = Some(Dialog::Review {
                 steps,
                 chosen,
-                shell: false,
+                job: Job::Restore,
             });
         }
     }
@@ -1151,24 +1195,35 @@ impl App {
         }
     }
 
-    fn review_shell(&mut self) {
-        let steps = self.shell_steps();
+    /// What can be removed, and why not if that is the case.
+    pub fn shell_parts(&self) -> Vec<(Part, Option<String>)> {
+        let state = self.shell.state.as_ref();
+        state.map_or_else(Vec::new, |state| shell::removable(state, &self.system))
+    }
+
+    pub fn shell_removal(&self) -> Vec<Step> {
+        let state = self.shell.state.as_ref();
+        state.map_or_else(Vec::new, |state| {
+            shell::plan_removal(state, &self.shell.remove, &self.system)
+        })
+    }
+
+    fn review_shell(&mut self, job: Job) {
+        let steps = match job {
+            Job::ShellRemoval => self.shell_removal(),
+            _ => self.shell_steps(),
+        };
         if !steps.is_empty() {
             self.dialog = Some(Dialog::Review {
                 steps,
                 chosen: Vec::new(),
-                shell: true,
+                job,
             });
         }
     }
 
     fn install(&mut self) -> Task<Message> {
-        let Some(Dialog::Review {
-            steps,
-            chosen,
-            shell,
-        }) = self.dialog.take()
-        else {
+        let Some(Dialog::Review { steps, chosen, job }) = self.dialog.take() else {
             return Task::none();
         };
         let stop = Stop::default();
@@ -1195,7 +1250,7 @@ impl App {
             fraction: 0.0,
             stop,
             finished: false,
-            shell,
+            job,
         }));
         Task::batch([Task::future(work).discard(), Task::stream(receiver)])
     }
@@ -1210,7 +1265,7 @@ impl App {
 
     /// Whether the check after an installation is complete.
     pub fn verified(&self) -> bool {
-        if matches!(&self.dialog, Some(Dialog::Installing(i)) if i.shell) {
+        if matches!(&self.dialog, Some(Dialog::Installing(i)) if i.job != Job::Restore) {
             return self.shell.state.is_some();
         }
         self.opened
@@ -1952,6 +2007,46 @@ mod tests {
         // The list is on another page.
         let _ = app.update(Message::Filter(Some(Source::Native)));
         assert_eq!(app.page, Page::Installed);
+    }
+
+    #[test]
+    fn removes_parts_of_the_shell() {
+        let mut app = app();
+        let _ = app.update(Message::Page(Page::Shell));
+        let _ = app.update(Message::ShellRemove);
+        assert!(app.dialog.is_none(), "nothing is known yet");
+        let state = ShellState {
+            home: "/nobody".into(),
+            oh_my_zsh: true,
+            prompt: true,
+            ..ShellState::default()
+        };
+        let _ = app.update(Message::ShellRead(Some(state.clone())));
+        let _ = app.update(Message::ShellRemove);
+        let _ = app.update(Message::ShellRemoveReview);
+        assert!(matches!(app.dialog, Some(Dialog::ShellRemoval)));
+        for part in [Part::Prompt, Part::OhMyZsh, Part::Prompt, Part::Prompt] {
+            let _ = app.update(Message::ShellPart(part));
+        }
+        let _ = app.update(Message::ShellRemoveReview);
+        assert!(matches!(&app.dialog, Some(Dialog::Review { steps, .. }) if steps.len() == 2));
+
+        // One of them does not work. The returned tasks are not run.
+        let _ = app.update(Message::Install);
+        let _ = app.update(Message::InstallFinished);
+        assert!(app.shell.offers.is_none());
+        let left = ShellState {
+            oh_my_zsh: false,
+            ..state
+        };
+        let _ = app.update(Message::ShellRead(Some(left)));
+        assert!(app.verified());
+        let _ = app.update(Message::Retry);
+        assert!(matches!(&app.dialog, Some(Dialog::Review { steps, .. }) if steps.len() == 1));
+        let _ = app.update(Message::CloseDialog);
+        // The next time, nothing is chosen.
+        let _ = app.update(Message::ShellRemove);
+        assert!(app.shell.remove.is_empty());
     }
 
     fn new_version(kind: Option<update::Kind>) -> Update {

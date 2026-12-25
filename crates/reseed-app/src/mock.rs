@@ -9,7 +9,7 @@ use reseed_core::backup::{Backup, Entry, Kind};
 use reseed_core::config::Config;
 use reseed_core::model::{Origin, Program, Source};
 use reseed_core::restore::{Action, AppImageSource, Reason, Scope};
-use reseed_core::shell::{Download, Offers, State};
+use reseed_core::shell::{Download, Offers, Part, State};
 use reseed_core::system::{Manager, System};
 
 use crate::app::{App, Item, Message, Page, Show};
@@ -266,6 +266,35 @@ pub fn open_backup(app: &mut App) {
         result: Ok(actions),
     });
     let _ = app.update(Message::Show(Show::All));
+}
+
+/// The same computer after the shell setup.
+pub fn open_shell_removal(app: &mut App) {
+    open_shell(app);
+    let _ = app.update(Message::ShellRead(Some(State {
+        home: "/home/alex".into(),
+        zsh: true,
+        git: true,
+        login: Some(("alex".into(), true)),
+        oh_my_zsh: true,
+        plugins: ["zsh-autosuggestions", "zsh-syntax-highlighting"]
+            .map(String::from)
+            .into(),
+        starship: Some("/home/alex/.local/bin/starship".into()),
+        zshrc: true,
+        prompt: true,
+        fonts: ["Hack".into(), "JetBrainsMono".into()].into(),
+        own_fonts: [(
+            "JetBrainsMono".into(),
+            vec!["/home/alex/.local/share/fonts/NerdFonts/JetBrainsMono".into()],
+        )]
+        .into(),
+        ..State::default()
+    })));
+    let _ = app.update(Message::ShellRemove);
+    for part in [Part::Zsh, Part::OhMyZsh, Part::Font("JetBrainsMono".into())] {
+        let _ = app.update(Message::ShellPart(part));
+    }
 }
 
 /// A computer where zsh and Git are the only parts that are already there.

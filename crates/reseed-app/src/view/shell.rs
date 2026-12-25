@@ -3,10 +3,10 @@
 use iced::widget::{
     Column, checkbox, column, container, radio, row, scrollable, space, text, text_input,
 };
-use iced::{Alignment, Element, Length};
-use reseed_core::shell::{Offers, PLUGINS, State, describe_preset, preset_title, problem};
+use iced::{Alignment, Element, Length, Padding};
+use reseed_core::shell::{Offers, PLUGINS, Part, State, describe_preset, preset_title, problem};
 
-use super::dialog::hint;
+use super::dialog::{cancel, hint};
 use super::settings::{option, section};
 use super::{page_frame, primary, secondary, title};
 use crate::app::{App, Message, SHELL};
@@ -33,6 +33,11 @@ impl App {
                 Icon::Refresh,
                 "Rescan",
                 ready.then_some(Message::ShellReload)
+            ),
+            secondary(
+                Icon::Trash,
+                "Remove…",
+                (!self.shell_parts().is_empty()).then_some(Message::ShellRemove)
             ),
             primary(
                 "Set up…".into(),
@@ -71,6 +76,68 @@ impl App {
                     .height(Length::Fill),
             ),
         )
+    }
+
+    /// Asks what to remove. The steps are shown afterwards.
+    pub(super) fn shell_removal_dialog(&self) -> Element<'_, Message> {
+        let chosen = &self.shell.remove;
+        let parts = self.shell_parts();
+        let list = parts.into_iter().map(|(part, reason)| {
+            let implied = chosen.iter().any(|c| part.belongs_to(c));
+            let about = match (&reason, &part) {
+                (Some(reason), _) => reason.clone(),
+                (_, Part::DefaultShell) => "Makes bash your default shell again".into(),
+                (_, Part::Zsh) => "The shell".into(),
+                (_, Part::OhMyZsh) => "With all its plugins and your files in it".into(),
+                (_, Part::Plugin(_)) => "Plugin of Oh My Zsh".into(),
+                (_, Part::Starship) => "The prompt".into(),
+                (_, Part::Prompt) => "The look of the prompt".into(),
+                (_, Part::Font(_)) => "Nerd Font".into(),
+            };
+            let on = reason.is_none() && (implied || chosen.contains(&part));
+            let label = part.label().to_string();
+            let toggle = move |_| Message::ShellPart(part.clone());
+            row![
+                checkbox(on)
+                    .label(label)
+                    .on_toggle_maybe((reason.is_none() && !implied).then_some(toggle))
+                    .size(16)
+                    .text_size(14)
+                    .spacing(10)
+                    .width(210)
+                    .style(style::tick),
+                text(about)
+                    .size(13)
+                    .width(Length::Fill)
+                    .style(style::muted_text)
+            ]
+            .align_y(Alignment::Center)
+            .into()
+        });
+        let list = Column::with_children(list)
+            .spacing(10)
+            .padding(Padding::default().right(14));
+        let ready = !self.shell_removal().is_empty();
+        column![
+            text("Remove parts of the shell setup").size(18).font(BOLD),
+            container(scrollable(list).style(style::scrollbar)).max_height(340),
+            hint(
+                "Files in your home folder go to the trash, and your own lines in .zshrc stay. \
+                 Git is not removed, because other programs use it."
+                    .into()
+            ),
+            row![
+                space::horizontal(),
+                cancel(),
+                primary(
+                    "Continue…".into(),
+                    ready.then_some(Message::ShellRemoveReview)
+                )
+            ]
+            .spacing(10),
+        ]
+        .spacing(16)
+        .into()
     }
 
     fn shell_problem(&self) -> Option<&str> {

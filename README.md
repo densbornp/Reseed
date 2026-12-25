@@ -90,6 +90,10 @@ Reseed never runs as root and never starts the AppImages it finds.
 - zsh becomes your default shell unless you untick it. Log out and in afterwards.
 - Nerd Fonts that are already installed are marked, no matter how they were installed.
 - Choose the new font in the settings of your terminal.
+- **Remove…** removes the parts you choose, also if they were not installed by Reseed. Files in
+  your home folder go to the trash, and only the lines for these parts leave `.zshrc`. If zsh
+  was your default shell, bash takes its place before zsh is removed. zsh stays if another
+  account or package needs it, and Git always stays.
 - Starship and the fonts are checked with the checksums that GitHub shows for them. They are not
   updated automatically.
 

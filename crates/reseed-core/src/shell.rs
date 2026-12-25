@@ -1,8 +1,8 @@
 //! Sets up a fixed selection for the shell: zsh, Oh My Zsh with some plugins, the Starship
 //! prompt and Nerd Fonts. Nothing here changes the system except [`run`], which carries out
-//! the steps that [`plan`] returns.
+//! the steps that [`plan`] and [`plan_removal`] return.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -13,6 +13,10 @@ use crate::install::{Event, NewFile, STOPPED, Stop, client, command, download, w
 use crate::restore::{Step, Work, is_root, quote};
 use crate::scan::output;
 use crate::system::{self, System, find_tool, home};
+
+mod remove;
+
+pub use remove::{Part, Undo, plan_removal, removable};
 
 /// The last one has to stay at the end, says its documentation.
 pub const PLUGINS: [&str; 5] = [
@@ -47,6 +51,10 @@ pub struct State {
     pub prompt: bool,
     /// Nerd Fonts that are installed, by the name of their download.
     pub fonts: HashSet<String>,
+    /// Those of them that are in the home folder, with their files or folder.
+    pub own_fonts: BTreeMap<String, Vec<PathBuf>>,
+    /// Another account has zsh as its shell.
+    pub others_use_zsh: bool,
 }
 
 impl State {
@@ -56,7 +64,9 @@ impl State {
         state.zsh = find_tool("zsh").is_some();
         state.git = find_tool("git").is_some();
         state.starship = find_tool("starship").or(state.starship);
-        state.login = login(&passwd, user_id()?);
+        let id = user_id()?;
+        state.login = login(&passwd, id);
+        state.others_use_zsh = others_use_zsh(&passwd, id);
         state.zshrc = state.is_configured();
         Some(state)
     }
@@ -81,6 +91,7 @@ impl State {
                 .filter(|name| !name.starts_with('.'))
                 .chain(installed_fonts(&home))
                 .collect(),
+            own_fonts: remove::own_fonts(&home),
             home,
             ..Self::default()
         }
@@ -135,6 +146,13 @@ fn login(passwd: &str, id: u32) -> Option<(String, bool)> {
         return None;
     }
     Some((name.into(), user[6].ends_with("/zsh")))
+}
+
+fn others_use_zsh(passwd: &str, id: u32) -> bool {
+    let id = id.to_string();
+    let users = passwd.lines().map(|l| l.split(':').collect::<Vec<_>>());
+    let mut others = users.filter(|f| f.get(2) != Some(&id.as_str()));
+    others.any(|f| f.last().is_some_and(|shell| shell.ends_with("/zsh")))
 }
 
 // ---- installed fonts ------------------------------------------------------------
@@ -221,21 +239,23 @@ const FONT_NAMES: [(&str, &str); 72] = [
 /// Downloads whose fonts are installed, no matter how they got there.
 fn installed_fonts(home: &Path) -> HashSet<String> {
     let mut fonts = HashSet::new();
-    let data = system::data_home().unwrap_or_else(|| home.join(".local/share"));
-    let folders = [
-        data.join("fonts"),
-        home.join(".local/share/fonts"),
-        home.join(".fonts"),
-        "/usr/share/fonts".into(),
-        "/usr/local/share/fonts".into(),
-    ];
-    for folder in folders {
-        find_fonts(&folder, 6, &mut fonts);
+    let system = ["/usr/share/fonts", "/usr/local/share/fonts"].map(PathBuf::from);
+    for folder in home_font_folders(home).into_iter().chain(system) {
+        find_fonts(&folder, 6, &mut |font, _| {
+            fonts.insert(font.into());
+        });
     }
     fonts
 }
 
-fn find_fonts(folder: &Path, depth: u32, fonts: &mut HashSet<String>) {
+fn home_font_folders(home: &Path) -> Vec<PathBuf> {
+    let mut folders = vec![home.join(".local/share/fonts"), home.join(".fonts")];
+    let other = system::data_home().map(|d| d.join("fonts"));
+    folders.extend(other.filter(|o| *o != folders[0]));
+    folders
+}
+
+fn find_fonts(folder: &Path, depth: u32, found: &mut dyn FnMut(&'static str, PathBuf)) {
     for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         // Hidden ones may be unfinished.
@@ -245,10 +265,10 @@ fn find_fonts(folder: &Path, depth: u32, fonts: &mut HashSet<String>) {
         // Follows links to files, but not to folders, which could lead in a circle.
         if entry.file_type().is_ok_and(|t| t.is_dir()) {
             if depth > 0 {
-                find_fonts(&entry.path(), depth - 1, fonts);
+                find_fonts(&entry.path(), depth - 1, found);
             }
         } else if let Some(font) = font_of(&name) {
-            fonts.insert(font.into());
+            found(font, entry.path());
         }
     }
 }
@@ -453,10 +473,32 @@ pub struct Choice {
 /// Work that needs more than a command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Task {
-    Starship { from: Download, target: PathBuf },
-    Font { from: Download, target: PathBuf },
-    Preset { name: String, home: PathBuf },
-    Zshrc { home: PathBuf },
+    Starship {
+        from: Download,
+        target: PathBuf,
+    },
+    Font {
+        from: Download,
+        target: PathBuf,
+    },
+    Preset {
+        name: String,
+        home: PathBuf,
+    },
+    Zshrc {
+        home: PathBuf,
+    },
+    /// Removes what `Zshrc` added.
+    UndoZshrc {
+        home: PathBuf,
+        undo: Undo,
+    },
+    /// Moves files and folders to the trash, if `.zshrc` doesn't need them any more.
+    Trash {
+        paths: Vec<PathBuf>,
+        home: PathBuf,
+        undo: Undo,
+    },
 }
 
 /// Why nothing can be set up: Starship is missing and could not be found on GitHub. The other
@@ -575,18 +617,27 @@ fn system_step(state: &State, choice: &Choice, system: &System) -> Option<Step> 
         && choice.default_shell
         && can_have_zsh
     {
-        let tool = ["/usr/sbin/usermod", "/usr/bin/usermod"];
-        let tool = tool.iter().find(|t| Path::new(t).exists())?;
+        let tool = usermod()?;
         let shell = login_shell();
         if !state.zsh {
             // Some package managers report success although a package is missing. Nobody
             // could log in with a shell that doesn't exist.
             commands.push(["test", "-x", &shell].map(String::from).into());
         }
-        let words = [*tool, "--shell", &shell, user];
+        let words = [tool, "--shell", &shell, user];
         commands.push(words.map(String::from).into());
         titles.push("make zsh the default shell".into());
     }
+    root_step(&titles, commands)
+}
+
+fn usermod() -> Option<&'static str> {
+    let paths = ["/usr/sbin/usermod", "/usr/bin/usermod"];
+    paths.into_iter().find(|p| Path::new(p).exists())
+}
+
+/// Runs the commands one after another and stops at the first that fails.
+fn root_step(titles: &[String], mut commands: Vec<Vec<String>>) -> Option<Step> {
     let words = match commands.len() {
         0 => return None,
         1 => commands.remove(0),
@@ -598,7 +649,7 @@ fn system_step(state: &State, choice: &Choice, system: &System) -> Option<Step> 
             vec!["/bin/sh".into(), "-c".into(), lines.join(" && ")]
         }
     };
-    let title = titles.join(" and ");
+    let title = titles.join(if titles.len() > 2 { ", " } else { " and " });
     Some(Step {
         title: format!("{}{}", title[..1].to_uppercase(), &title[1..]),
         work: Work::Root {
@@ -648,6 +699,26 @@ impl Task {
                 zshrc(home).display(),
                 PLUGINS.join(" ")
             ),
+            Self::UndoZshrc { home, undo } => {
+                let mut names = Vec::new();
+                if undo.oh_my_zsh {
+                    names.push("Oh My Zsh");
+                } else {
+                    names.extend(undo.plugins.iter().map(String::as_str));
+                }
+                if undo.starship {
+                    names.push("Starship");
+                }
+                format!(
+                    "Change {} so that it no longer loads {}",
+                    zshrc(home).display(),
+                    names.join(" and ")
+                )
+            }
+            Self::Trash { paths, .. } => {
+                let paths: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
+                format!("Move to the trash: {}", paths.join("\n"))
+            }
         }
     }
 
@@ -660,7 +731,13 @@ impl Task {
             Self::Starship { .. } => {
                 Some("It is not updated automatically, because it doesn't come from your system.")
             }
-            Self::Font { .. } => None,
+            Self::UndoZshrc { .. } => {
+                Some("Your own lines stay. The old file is kept as a copy next to it.")
+            }
+            Self::Trash { paths, .. } if paths.iter().any(|p| p.ends_with(OH_MY_ZSH)) => {
+                Some("This includes your own files in its folder \"custom\".")
+            }
+            Self::Font { .. } | Self::Trash { .. } => None,
         }
     }
 }
@@ -702,6 +779,20 @@ pub(crate) async fn run(
             blocking(move || replace(&target, &content))
                 .await
                 .map(|copy| report_copy(copy, report))
+        }
+        Task::UndoZshrc { home, undo } => {
+            let (home, undo) = (home.clone(), undo.clone());
+            blocking(move || undo.clean(&home))
+                .await
+                .map(|copy| report_copy(copy, report))
+        }
+        Task::Trash { paths, home, undo } => {
+            let (paths, home, undo) = (paths.clone(), home.clone(), undo.clone());
+            let lines = blocking(move || remove::trash(&paths, &home, &undo)).await?;
+            for line in lines {
+                report(Event::Line(line));
+            }
+            Ok(())
         }
         Task::Zshrc { home } => {
             let home = home.clone();
@@ -910,7 +1001,15 @@ fn replace(path: &Path, content: &str) -> Result<Option<PathBuf>, String> {
         }
         let time = chrono::Local::now().format("%Y-%m-%d-%H%M%S");
         let name = path.file_name().unwrap_or_default().to_string_lossy();
-        let to = path.with_file_name(format!("{name}.before-reseed-{time}"));
+        let name = format!("{name}.before-reseed-{time}");
+        let mut to = path.with_file_name(&name);
+        // There may already be one from the same second.
+        for number in 2..10 {
+            if to.symlink_metadata().is_err() {
+                break;
+            }
+            to = path.with_file_name(format!("{name}-{number}"));
+        }
         let mut target = File::create_new(&to).map_err(|e| error(&to, &e))?;
         io::copy(&mut File::open(&real).map_err(fail)?, &mut target).map_err(|e| error(&to, &e))?;
         if let Some(old) = &old {
@@ -935,14 +1034,24 @@ fn replace(path: &Path, content: &str) -> Result<Option<PathBuf>, String> {
     Ok(copy)
 }
 
+const OH_MY_ZSH_COMMENT: &str = "# Oh My Zsh, added by Reseed";
+const THEME_COMMENT: &str = "# Starship draws the prompt";
+const STARSHIP_COMMENT: &str = "# Starship prompt, added by Reseed";
+
+/// The line that loads Oh My Zsh.
+fn loads(line: &str) -> bool {
+    let line = line.trim_start();
+    (line.starts_with("source ") || line.starts_with(". ")) && line.contains("oh-my-zsh.sh")
+}
+
+fn starts_starship(line: &str) -> bool {
+    !line.trim_start().starts_with('#') && line.contains("starship init zsh")
+}
+
 /// Adds what is missing to the content of a `.zshrc`. `local`: Starship is in a folder that
 /// may not be in the search path.
 fn edit(old: &str, local: bool) -> String {
     let code = |line: &str| !line.trim_start().starts_with('#');
-    let loads = |line: &str| {
-        let line = line.trim_start();
-        (line.starts_with("source ") || line.starts_with(". ")) && line.contains("oh-my-zsh.sh")
-    };
     let mut lines: Vec<String> = old.lines().map(Into::into).collect();
     let wanted = format!("plugins=({})", PLUGINS.join(" "));
     match lines.iter().position(|l| loads(l)) {
@@ -966,21 +1075,18 @@ fn edit(old: &str, local: bool) -> String {
                 lines.push(String::new());
             }
             lines.extend([
-                "# Oh My Zsh, added by Reseed".into(),
+                OH_MY_ZSH_COMMENT.into(),
                 r#"export ZSH="$HOME/.oh-my-zsh""#.into(),
-                "# Starship draws the prompt".into(),
+                THEME_COMMENT.into(),
                 r#"ZSH_THEME="""#.into(),
                 wanted,
                 r#"source "$ZSH/oh-my-zsh.sh""#.into(),
             ]);
         }
     }
-    if !lines
-        .iter()
-        .any(|l| code(l) && l.contains("starship init zsh"))
-    {
+    if !lines.iter().any(|l| starts_starship(l)) {
         lines.push(String::new());
-        lines.push("# Starship prompt, added by Reseed".into());
+        lines.push(STARSHIP_COMMENT.into());
         if local && !lines.iter().any(|l| code(l) && l.contains(".local/bin")) {
             lines.push(r#"export PATH="$HOME/.local/bin:$PATH""#.into());
         }
@@ -1079,6 +1185,8 @@ eval "$(starship init zsh)"
         assert_eq!(login(passwd, 1000), Some(("me".into(), true)));
         assert_eq!(login(passwd, 1001), None);
         assert_eq!(login(passwd, 5), None);
+        assert!(others_use_zsh(passwd, 0));
+        assert!(!others_use_zsh(passwd, 1000));
     }
 
     fn file(name: &str) -> Download {
@@ -1183,7 +1291,9 @@ eval "$(starship init zsh)"
         std::fs::write(dir.join("a/.new/AgaveNerdFont-Bold.ttf"), "").unwrap();
         std::os::unix::fs::symlink(&dir, dir.join("a/circle")).unwrap();
         let mut fonts = HashSet::new();
-        find_fonts(&dir, 6, &mut fonts);
+        find_fonts(&dir, 6, &mut |font, _| {
+            fonts.insert(font.to_string());
+        });
         assert_eq!(fonts, ["Hack".to_string()].into());
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -1271,6 +1381,9 @@ eval "$(starship init zsh)"
             assert_eq!(file.metadata().unwrap().mode() & 0o777, 0o600);
         }
         assert_eq!(replace(&link, "new"), Ok(None));
+        let second = replace(&link, "newer").unwrap().unwrap();
+        assert_ne!(second, copy);
+        assert_eq!(std::fs::read_to_string(&second).unwrap(), "new");
         assert_eq!(replace(&dir.join("fresh"), "x"), Ok(None));
         std::fs::remove_dir_all(&dir).unwrap();
     }

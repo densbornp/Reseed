@@ -5,6 +5,9 @@ release, so write it for users.
 
 ## Unreleased
 
+- **Remove the shell setup**: "Remove…" on the page "Shell" removes zsh, Oh My Zsh, its plugins,
+  Starship and Nerd Fonts again. You choose which, and see all steps first. Files in your home
+  folder go to the trash.
 - **What's new**: when there is a new version of Reseed, the window shows its changes, including
   those of versions you skipped. Before, there was only a link to GitHub.
 

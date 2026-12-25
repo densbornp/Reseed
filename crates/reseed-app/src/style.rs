@@ -1,7 +1,9 @@
 //! Themes and the look of all widgets. Views only use these, never raw colours.
 
 use iced::theme::{Mode, Palette};
-use iced::widget::{button, checkbox, container, progress_bar, scrollable, text, text_input};
+use iced::widget::{
+    button, checkbox, container, progress_bar, radio, scrollable, text, text_input,
+};
 use iced::{Background, Border, Color, Font, Shadow, Theme, Vector, color, font};
 use reseed_core::model::Source;
 
@@ -321,6 +323,19 @@ pub fn tick(theme: &Theme, status: checkbox::Status) -> checkbox::Style {
     }
     style.border.radius = 4.0.into();
     style.text_color = Some(theme.palette().text);
+    style
+}
+
+pub fn choice(theme: &Theme, status: radio::Status) -> radio::Style {
+    let (radio::Status::Active { is_selected } | radio::Status::Hovered { is_selected }) = status;
+    let mut style = radio::default(theme, status);
+    style.dot_color = theme.palette().primary;
+    style.border_color = if is_selected {
+        theme.palette().primary
+    } else {
+        mix(line(theme), theme.palette().text, 0.25)
+    };
+    style.background = raised(theme).into();
     style
 }
 

@@ -37,7 +37,7 @@ impl App {
             ]
             .spacing(18)
             .into(),
-            Dialog::Review { steps, .. } => self.review_steps(steps),
+            Dialog::Review { steps, shell, .. } => self.review_steps(steps, *shell),
             Dialog::Installing(install) => self.installation(install),
             Dialog::Find(find) => self.find_replacement(find),
             Dialog::Update(updating) => updating.view(),

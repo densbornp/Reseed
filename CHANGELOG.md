@@ -3,6 +3,13 @@
 User-facing changes per version. The section of a version becomes the text of its GitHub
 release, so write it for users.
 
+## Unreleased
+
+- **Shell setup**: the new page "Shell" installs zsh, Oh My Zsh with a fixed selection of plugins
+  and the Starship prompt. You can choose one of Starship's presets and install Nerd Fonts. Your
+  own settings in `.zshrc` stay, and the old file is kept as a copy.
+- The sources in the sidebar are now always visible.
+
 ## 1.0.0 - 2026-12-25
 
 - **Updates**: Reseed can install new versions of itself. "Get version …" downloads the right

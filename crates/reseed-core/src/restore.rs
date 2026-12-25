@@ -424,6 +424,14 @@ pub enum Work {
         program: String,
         args: Vec<String>,
     },
+    /// A command that needs root rights.
+    Root {
+        words: Vec<String>,
+        /// They have to be requested first.
+        ask: bool,
+    },
+    /// Part of the shell setup.
+    Shell(crate::shell::Task),
     /// Installs system packages.
     Packages {
         /// Package manager and options. The packages follow.
@@ -446,6 +454,9 @@ pub enum Work {
 impl Step {
     /// What else the user should know about it.
     pub fn note(&self) -> Option<&'static str> {
+        if let Work::Shell(task) = &self.work {
+            return task.note();
+        }
         let split = matches!(self.work, Work::Packages { split: true, .. });
         split.then_some(
             "If this fails, the same command is repeated with fewer packages at a time, to leave \
@@ -455,13 +466,21 @@ impl Step {
 
     /// The system will ask for the password.
     pub fn needs_password(&self) -> bool {
-        matches!(self.work, Work::Packages { ask: true, .. })
+        matches!(
+            self.work,
+            Work::Packages { ask: true, .. } | Work::Root { ask: true, .. }
+        )
     }
 
     /// The exact command, or what happens instead.
     pub fn describe(&self) -> String {
         match &self.work {
             Work::Command { program, args } => line(std::iter::once(program).chain(args)),
+            Work::Root { words, ask } => {
+                let pkexec = if *ask { "pkexec " } else { "" };
+                format!("{pkexec}{}", line(words.iter()))
+            }
+            Work::Shell(task) => task.describe(),
             Work::Packages {
                 install,
                 packages,
@@ -615,7 +634,7 @@ fn package_step(manager: Manager, packages: Vec<String>, is_root: bool) -> Step 
     }
 }
 
-fn is_root() -> bool {
+pub(crate) fn is_root() -> bool {
     use std::os::unix::fs::MetadataExt;
     std::fs::metadata("/proc/self").is_ok_and(|m| m.uid() == 0)
 }

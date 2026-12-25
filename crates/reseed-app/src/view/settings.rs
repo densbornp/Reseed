@@ -122,7 +122,7 @@ impl App {
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-fn option<'a>(
+pub(super) fn option<'a>(
     label: &'a str,
     on: bool,
     change: impl Fn(bool) -> Message + 'a,
@@ -137,7 +137,7 @@ fn option<'a>(
         .into()
 }
 
-fn section<'a>(
+pub(super) fn section<'a>(
     name: &'a str,
     note: Option<String>,
     content: Element<'a, Message>,

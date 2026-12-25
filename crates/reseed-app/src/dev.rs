@@ -7,6 +7,7 @@
 //! `dialog`, `save` and `restore`. `save` writes the backup `RESEED_FILE` with AppImage files,
 //! `restore` opens it, `settings`, `update` pretends there is a new version, `find` also searches a replacement, `review` also plans the installation
 //! and `install` REALLY INSTALLS its missing programs.
+//! `shell` opens the shell setup, `shell-end` its lower part and `shell-review` its steps.
 //! `RESEED_THEME=light|dark` overrides the system theme.
 //! `RESEED_MOCK=1` shows made-up programs instead of the installed ones, see `mock.rs`. Of the
 //! scenes with a backup, only `restore` and `review` work with it.
@@ -17,7 +18,7 @@ use iced::widget::{operation, scrollable};
 use iced::{Task, theme::Mode};
 use reseed_core::model::Source;
 
-use crate::app::{App, LIST, Message};
+use crate::app::{App, LIST, Message, SHELL};
 use crate::mock;
 
 pub fn start() -> Task<Message> {
@@ -55,6 +56,26 @@ pub fn scene(app: &mut App) -> Task<Message> {
             let _ = app.update(Message::NewBackup);
             let _ = app.update(Message::IncludeFiles(true));
             app.update(Message::Save(file()))
+        }
+        Ok(scene @ ("shell" | "shell-end" | "shell-review")) => {
+            let open = if mock::wanted() {
+                mock::open_shell(app);
+                Task::none()
+            } else {
+                app.update(Message::Page(crate::app::Page::Shell))
+            };
+            match scene {
+                "shell-review" => app.update(Message::ShellReview),
+                "shell-end" => {
+                    // Real lists have to be loaded first.
+                    let seconds = if mock::wanted() { 0 } else { 5 };
+                    let wait = tokio::time::sleep(Duration::from_secs(seconds));
+                    let end = Task::perform(wait, |()| Message::Nothing)
+                        .chain(operation::snap_to_end(SHELL));
+                    Task::batch([open, end])
+                }
+                _ => open,
+            }
         }
         Ok("restore") => app.update(Message::Open(file())),
         Ok("find") => {

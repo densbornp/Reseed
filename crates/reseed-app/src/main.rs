@@ -19,7 +19,7 @@ fn main() -> iced::Result {
             size: iced::Size::new(1120.0, 760.0),
             // See `Message::Quit`.
             exit_on_close_request: false,
-            min_size: Some(iced::Size::new(820.0, 480.0)),
+            min_size: Some(iced::Size::new(820.0, 600.0)),
             icon: window_icon(),
             platform_specific: iced::window::settings::PlatformSpecific {
                 application_id: APP_ID.into(),

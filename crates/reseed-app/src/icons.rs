@@ -23,6 +23,7 @@ pub enum Icon {
     Dot,
     Settings,
     Link,
+    Terminal,
 }
 
 impl Icon {
@@ -56,6 +57,9 @@ impl Icon {
             Self::Check => r#"<path d="M20 6 9 17l-5-5"/>"#,
             Self::Link => {
                 r#"<path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>"#
+            }
+            Self::Terminal => {
+                r#"<rect x="3" y="4.500" width="18" height="15" rx="2"/><path d="m7 9.500 3 2.500-3 2.500M12.500 15H17"/>"#
             }
             Self::Settings => {
                 r#"<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>"#

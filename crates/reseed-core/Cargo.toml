@@ -17,5 +17,7 @@ zip.workspace = true
 backhand.workspace = true
 roxmltree.workspace = true
 flate2.workspace = true
+tar.workspace = true
+liblzma.workspace = true
 reqwest.workspace = true
 tokio.workspace = true

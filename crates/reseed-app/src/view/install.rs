@@ -12,7 +12,11 @@ use crate::style::{self, BOLD};
 
 impl App {
     /// Shows exactly what is going to happen.
-    pub(super) fn review_steps<'a>(&'a self, steps: &'a [Step]) -> Element<'a, Message> {
+    pub(super) fn review_steps<'a>(
+        &'a self,
+        steps: &'a [Step],
+        shell: bool,
+    ) -> Element<'a, Message> {
         let needs_password = steps.iter().any(Step::needs_password);
         let list = Column::with_children(steps.iter().map(|step| {
             column![
@@ -41,9 +45,11 @@ impl App {
         ]
         .spacing(14);
         if needs_password {
-            content = content.push(hint(
-                "Your system will ask for your password to install system packages.".into(),
-            ));
+            content = content.push(hint(if shell {
+                "Your system will ask for your password for the first step.".into()
+            } else {
+                "Your system will ask for your password to install system packages.".into()
+            }));
         }
         content
             .push(
@@ -65,6 +71,11 @@ impl App {
             Vec::new()
         };
         let title = match (install.finished, verified, missing.len()) {
+            (true, true, _) if install.shell => match install.failed() {
+                0 => "Your shell is set up".into(),
+                1 => "One step did not work".into(),
+                n => format!("{n} steps did not work"),
+            },
             (false, ..) => "Installing…".to_string(),
             (true, false, _) => "Checking the result…".into(),
             (true, true, 0) => "Everything is installed".into(),
@@ -128,6 +139,14 @@ impl App {
             content = content.push(hint(format!("Still missing: {}", names.join(", "))));
         }
 
+        if verified && install.shell && install.failed() == 0 {
+            content = content.push(hint(
+                "New terminals use it. If zsh has just become your default shell, log out and in \
+                 again first. Choose a new font in the settings of your terminal."
+                    .into(),
+            ));
+        }
+
         let buttons = if !install.finished {
             let stopping = install.stop.is_requested();
             row![
@@ -143,7 +162,8 @@ impl App {
             .push((!stopping).then(|| close("Stop")))
         } else {
             // What became unavailable meanwhile can't be tried again.
-            let retry = missing.iter().any(|i| self.installable(*i));
+            let retry = missing.iter().any(|i| self.installable(*i))
+                || (install.shell && verified && !self.shell_steps().is_empty());
             row![space::horizontal()]
                 .push(retry.then(|| primary("Retry…".into(), Some(Message::Retry))))
                 .push(close("Close"))

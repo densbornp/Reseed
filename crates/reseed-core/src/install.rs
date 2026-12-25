@@ -16,7 +16,7 @@ use tokio::sync::watch;
 
 use crate::restore::{AppImageSource, Step, Work, quote};
 use crate::scan::appimage::is_appimage;
-use crate::{menu, system};
+use crate::{menu, shell, system};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
@@ -65,6 +65,12 @@ pub async fn run(steps: &[Step], backup: &Path, stop: &Stop, report: &(dyn Fn(Ev
         report(Event::Started(i));
         let result = match &step.work {
             Work::Command { program, args } => command(program, args, false, stop, report).await,
+            Work::Root { words, ask } => {
+                let pkexec = ask.then(|| "pkexec".to_string());
+                let words: Vec<String> = pkexec.into_iter().chain(words.clone()).collect();
+                command(&words[0], &words[1..], true, stop, report).await
+            }
+            Work::Shell(task) => shell::run(task, stop, report).await,
             Work::Packages {
                 install,
                 packages,

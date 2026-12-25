@@ -23,6 +23,9 @@ rfd = "0.18"
 # Reads the descriptions of installed apps. Refuses document type definitions.
 roxmltree = "0.21"
 flate2 = "1"
+# For the archives of Starship and Nerd Fonts. The same xz library as backhand uses.
+tar = { version = "0.4.47", default-features = false }
+liblzma = { version = "0.4", features = ["static"] }
 # Reads the file system inside AppImages. Everything is linked statically.
 backhand = { version = "0.25", default-features = false, features = ["gzip", "xz", "xz-static", "zstd"] }
 # HTTPS with rustls, so no OpenSSL is needed.

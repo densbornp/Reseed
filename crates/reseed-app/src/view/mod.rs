@@ -7,6 +7,7 @@ mod installed;
 mod list;
 mod restore;
 mod settings;
+mod shell;
 mod update;
 
 use iced::widget::{
@@ -25,6 +26,7 @@ impl App {
         let page = match self.page {
             Page::Installed => self.installed_page(),
             Page::Restore => self.restore_page(),
+            Page::Shell => self.shell_page(),
             Page::Settings => self.settings_page(),
         };
         let window = row![self.sidebar(), page];
@@ -59,19 +61,17 @@ impl App {
         ]
         .spacing(3);
 
-        let mut bar = column![container(logo).padding(Padding::from([0, 8])), pages].spacing(22);
-        if self.page == Page::Installed || (self.page == Page::Restore && self.opened.is_some()) {
-            let mut sources = column![
-                container(text("Sources").size(12).font(BOLD).style(style::muted_text))
-                    .padding(Padding::from([3, 10])),
-                self.source(None)
-            ]
-            .spacing(3);
-            for source in Source::ALL {
-                sources = sources.push(self.source(Some(source)));
-            }
-            bar = bar.push(sources);
+        let group = |name| {
+            let name = text(name).size(12).font(BOLD).style(style::muted_text);
+            column![container(name).padding(Padding::from([3, 10]))].spacing(3)
+        };
+        let mut sources = group("Sources").push(self.source(None));
+        for source in Source::ALL {
+            sources = sources.push(self.source(Some(source)));
         }
+        let setup = group("Setup").push(page(Icon::Terminal, "Shell", Page::Shell));
+        let logo = container(logo).padding(Padding::from([0, 8]));
+        let bar = column![logo, pages, sources, setup].spacing(22);
 
         container(
             bar.push(space::vertical())
@@ -97,7 +97,7 @@ impl App {
         .into()
     }
 
-    /// Filters the current page by source.
+    /// Filters the list by source. On pages without one, it opens the installed programs.
     fn source(&self, source: Option<Source>) -> Element<'_, Message> {
         let symbol = match source {
             None => Icon::All,
@@ -106,14 +106,13 @@ impl App {
             Some(Source::AppImage) => Icon::AppImage,
         };
         let count = match (self.page, source) {
+            (Page::Restore, _) if self.opened.is_none() => String::new(),
             (Page::Restore, _) => self.count_entries(source).to_string(),
-            // Not shown on this page.
-            (Page::Settings, _) => String::new(),
-            (Page::Installed, None) => {
+            (_, None) => {
                 let counts = Source::ALL.iter().filter_map(|s| self.count(*s));
                 counts.sum::<usize>().to_string()
             }
-            (Page::Installed, Some(s)) => match (&self.scans[index(s)], self.count(s)) {
+            (_, Some(s)) => match (&self.scans[index(s)], self.count(s)) {
                 (ScanState::Running, _) => "…".into(),
                 (_, Some(n)) => n.to_string(),
                 _ => "–".into(),
@@ -123,7 +122,7 @@ impl App {
             symbol,
             source.map_or("All sources", source_name),
             Some(count),
-            self.filter == source,
+            self.filter == source && matches!(self.page, Page::Installed | Page::Restore),
             Message::Filter(source),
         )
     }

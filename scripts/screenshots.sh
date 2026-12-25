@@ -14,3 +14,4 @@ shot installed main light
 shot installed-dark main dark
 shot restore restore light
 shot review review light
+shot shell shell light

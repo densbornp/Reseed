@@ -71,6 +71,28 @@ be installed automatically.
 
 Reseed never runs as root and never starts the AppImages it finds.
 
+## Shell setup
+
+**Shell** sets up a fixed selection for the terminal:
+
+| Part | From |
+| --- | --- |
+| zsh, and Git if it is missing | Your package manager |
+| [Oh My Zsh](https://ohmyz.sh) with the plugins git, docker, docker-compose, [zsh-autosuggestions](https://github.com/zsh-users/zsh-autosuggestions) and [zsh-syntax-highlighting](https://github.com/zsh-users/zsh-syntax-highlighting) | GitHub, into `~/.oh-my-zsh` |
+| The prompt [Starship](https://starship.rs), with a preset if you like | GitHub, into `~/.local/bin` |
+| [Nerd Fonts](https://www.nerdfonts.com) of your choice | GitHub, into `~/.local/share/fonts/NerdFonts` |
+
+![Page with the parts of the shell setup and the presets for the prompt](docs/screenshots/shell.png)
+
+- Only what is missing is installed, and you see all steps first.
+- Your own lines and plugins in `.zshrc` stay. Reseed keeps a copy of `.zshrc` and
+  `starship.toml` before it changes them, named `….before-reseed-<date>`.
+- zsh becomes your default shell unless you untick it. Log out and in afterwards.
+- Nerd Fonts that are already installed are marked, no matter how they were installed.
+- Choose the new font in the settings of your terminal.
+- Starship and the fonts are checked with the checksums that GitHub shows for them. They are not
+  updated automatically.
+
 ## New versions
 
 Reseed asks GitHub at startup whether there is a new version. It sends nothing about you or

@@ -9,9 +9,10 @@ use reseed_core::backup::{Backup, Entry, Kind};
 use reseed_core::config::Config;
 use reseed_core::model::{Origin, Program, Source};
 use reseed_core::restore::{Action, AppImageSource, Reason, Scope};
+use reseed_core::shell::{Download, Offers, State};
 use reseed_core::system::{Manager, System};
 
-use crate::app::{App, Item, Message, Show};
+use crate::app::{App, Item, Message, Page, Show};
 use crate::icons::AppIcon;
 
 const FOLDER: &str = "/home/alex/AppImages";
@@ -265,4 +266,56 @@ pub fn open_backup(app: &mut App) {
         result: Ok(actions),
     });
     let _ = app.update(Message::Show(Show::All));
+}
+
+/// A computer where zsh and Git are the only parts that are already there.
+pub fn open_shell(app: &mut App) {
+    let _ = app.update(Message::Page(Page::Shell));
+    let _ = app.update(Message::ShellRead(Some(State {
+        home: "/home/alex".into(),
+        zsh: true,
+        git: true,
+        login: Some(("alex".into(), false)),
+        fonts: ["Hack".into()].into(),
+        ..State::default()
+    })));
+    let file = |(name, megabytes): (&str, u64)| Download {
+        name: name.into(),
+        url: format!("https://example.org/{name}"),
+        size: megabytes * 1_000_000,
+        sha256: "0".repeat(64),
+    };
+    let presets = [
+        "bracketed-segments",
+        "catppuccin-powerline",
+        "gruvbox-rainbow",
+        "jetpack",
+        "nerd-font-symbols",
+        "no-empty-icons",
+        "no-nerd-font",
+        "no-runtime-versions",
+        "pastel-powerline",
+        "plain-text-symbols",
+        "pure-preset",
+        "tokyo-night",
+    ];
+    let fonts = [
+        ("0xProto", 2),
+        ("CascadiaCode", 4),
+        ("FiraCode", 3),
+        ("Hack", 3),
+        ("Iosevka", 92),
+        ("JetBrainsMono", 7),
+        ("Meslo", 4),
+        ("RobotoMono", 3),
+        ("SourceCodePro", 4),
+        ("UbuntuMono", 2),
+    ];
+    let _ = app.update(Message::ShellOffers(Offers {
+        starship: Ok(file(("starship", 6))),
+        presets: Ok(presets.map(String::from).into()),
+        fonts: Ok(fonts.map(file).into()),
+    }));
+    let _ = app.update(Message::ShellPreset(Some("gruvbox-rainbow".into())));
+    let _ = app.update(Message::ShellFont("JetBrainsMono".into()));
 }

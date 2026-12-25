@@ -15,8 +15,9 @@ use reseed_core::config::{Config, ThemeChoice};
 use reseed_core::install::{self, Event, Stop};
 use reseed_core::manager::Found;
 use reseed_core::model::{Origin, Program, Source};
-use reseed_core::restore::{self, Action, Step};
+use reseed_core::restore::{self, Action, Step, Work};
 use reseed_core::scan::{ScanError, installed_packages, scan};
+use reseed_core::shell::{self, Choice, Offers, State as ShellState};
 use reseed_core::system::System;
 use reseed_core::update::{self, Update};
 
@@ -26,6 +27,7 @@ use crate::style;
 pub const SEARCH: &str = "search";
 pub const LIST: &str = "list";
 pub const FIND: &str = "find";
+pub const SHELL: &str = "shell";
 
 /// One row of the list: the program and its icon, loaded and ready to draw.
 #[derive(Debug, Clone)]
@@ -45,6 +47,7 @@ pub enum ScanState {
 pub enum Page {
     Installed,
     Restore,
+    Shell,
     Settings,
 }
 
@@ -69,6 +72,8 @@ pub enum Dialog {
     Review {
         steps: Vec<Step>,
         chosen: Vec<usize>,
+        /// The steps set up the shell and don't come from a backup.
+        shell: bool,
     },
     Installing(Install),
     /// Searching a package to install instead of a missing one.
@@ -122,6 +127,19 @@ pub struct Install {
     pub fraction: f32,
     pub stop: Stop,
     pub finished: bool,
+    /// The steps set up the shell and don't come from a backup.
+    pub shell: bool,
+}
+
+/// The page that sets up the shell.
+pub struct Shell {
+    /// `None` until known.
+    pub state: Option<ShellState>,
+    /// `None` until known.
+    pub offers: Option<Offers>,
+    pub choice: Choice,
+    /// Search text for fonts.
+    pub query: String,
 }
 
 /// Whether it is known what can be installed from the opened backup.
@@ -217,6 +235,16 @@ pub enum Message {
     UpdateFinished(Result<(), String>),
     /// Closes this version and starts the new one.
     Restart,
+    ShellRead(Option<ShellState>),
+    ShellOffers(Offers),
+    /// Looks again at what is installed and available.
+    ShellReload,
+    ShellDefault(bool),
+    /// `None` keeps the prompt as it is.
+    ShellPreset(Option<String>),
+    ShellFont(String),
+    ShellSearch(String),
+    ShellReview,
     /// Opens a web page in the browser.
     Browse(String),
     Browsed(String, bool),
@@ -273,6 +301,7 @@ pub struct App {
     pub visible_entries: Vec<usize>,
     /// A newer version of Reseed.
     pub update: Option<Update>,
+    pub shell: Shell,
     pub config: Config,
     /// Off in tests, which must not touch the settings of the user.
     persist: bool,
@@ -315,6 +344,15 @@ impl App {
             show: Show::Missing,
             visible_entries: Vec::new(),
             update: None,
+            shell: Shell {
+                state: None,
+                offers: None,
+                choice: Choice {
+                    default_shell: true,
+                    ..Choice::default()
+                },
+                query: String::new(),
+            },
             config,
             persist,
             quitting: false,
@@ -396,7 +434,12 @@ impl App {
             Message::Page(page) => {
                 self.page = page;
                 self.notice = None;
-                self.refresh_from_top()
+                let top = self.refresh_from_top();
+                if page == Page::Shell {
+                    Task::batch([top, self.read_shell()])
+                } else {
+                    top
+                }
             }
             Message::Toggle(key) => {
                 if !self.selected.remove(&key) {
@@ -618,7 +661,11 @@ impl App {
             }
             Message::Review => Task::none(),
             Message::Retry => {
-                self.review(self.still_missing());
+                if matches!(&self.dialog, Some(Dialog::Installing(i)) if i.shell) {
+                    self.review_shell();
+                } else {
+                    self.review(self.still_missing());
+                }
                 Task::none()
             }
             Message::Install => self.install(),
@@ -630,11 +677,24 @@ impl App {
             }
             Message::InstallFinished if self.quitting => iced::exit(),
             Message::InstallFinished => {
+                let mut shell = Task::none();
                 if let Some(Dialog::Installing(install)) = &mut self.dialog {
                     install.finished = true;
+                    if install.shell {
+                        // Chosen fonts are cleared once they are found.
+                        let preset = |(step, state): &(Step, StepState)| {
+                            matches!(step.work, Work::Shell(shell::Task::Preset { .. }))
+                                && *state == StepState::Done
+                        };
+                        if install.steps.iter().any(preset) {
+                            self.shell.choice.preset = None;
+                        }
+                        self.shell.state = None;
+                        shell = self.read_shell();
+                    }
                 }
                 // Only what is really there afterwards counts as installed.
-                self.rescan()
+                Task::batch([shell, self.rescan()])
             }
             Message::Show(show) => {
                 self.show = show;
@@ -756,6 +816,53 @@ impl App {
                     }
                 }
             }
+            Message::ShellRead(state) => {
+                self.shell.state = state;
+                let Some(state) = &self.shell.state else {
+                    return Task::none();
+                };
+                self.shell.choice.fonts.retain(|f| !state.fonts.contains(f));
+                let complete = |o: &Offers| o.presets.is_ok() && o.fonts.is_ok();
+                if self.shell.offers.as_ref().is_some_and(complete) {
+                    return Task::none();
+                }
+                // What was loaded before stays until then.
+                Task::perform(shell::offers(state.starship.clone()), Message::ShellOffers)
+            }
+            Message::ShellOffers(offers) => {
+                self.shell.offers = Some(offers);
+                Task::none()
+            }
+            Message::ShellReload => {
+                self.shell.state = None;
+                self.shell.offers = None;
+                self.read_shell()
+            }
+            Message::ShellDefault(on) => {
+                self.shell.choice.default_shell = on;
+                Task::none()
+            }
+            Message::ShellPreset(preset) => {
+                self.shell.choice.preset = preset;
+                Task::none()
+            }
+            Message::ShellFont(name) => {
+                let fonts = &mut self.shell.choice.fonts;
+                if !fonts.remove(&name) {
+                    fonts.insert(name);
+                }
+                Task::none()
+            }
+            Message::ShellSearch(query) => {
+                self.shell.query = query;
+                Task::none()
+            }
+            Message::ShellReview => {
+                if self.dialog.is_none() {
+                    self.review_shell();
+                }
+                Task::none()
+            }
             Message::Browse(url) => {
                 let open = url.clone();
                 Task::perform(browse(open), move |ok| Message::Browsed(url.clone(), ok))
@@ -788,6 +895,10 @@ impl App {
             }
             Message::Filter(source) => {
                 self.filter = source;
+                if matches!(self.page, Page::Shell | Page::Settings) {
+                    self.page = Page::Installed;
+                    self.notice = None;
+                }
                 self.refresh_from_top()
             }
             Message::AllPackages(all) => {
@@ -1006,19 +1117,58 @@ impl App {
             self.system.manager,
         );
         if !steps.is_empty() {
-            self.dialog = Some(Dialog::Review { steps, chosen });
+            self.dialog = Some(Dialog::Review {
+                steps,
+                chosen,
+                shell: false,
+            });
+        }
+    }
+
+    fn read_shell(&self) -> Task<Message> {
+        let read = async { tokio::task::spawn_blocking(ShellState::read).await };
+        Task::perform(read, |state| Message::ShellRead(state.ok().flatten()))
+    }
+
+    /// What is left to do for the shell.
+    pub fn shell_steps(&self) -> Vec<Step> {
+        let Shell {
+            state,
+            offers,
+            choice,
+            ..
+        } = &self.shell;
+        // Without the offers, steps would be left out silently.
+        match (state, offers) {
+            (Some(state), Some(offers)) => shell::plan(state, Some(offers), choice, &self.system),
+            _ => Vec::new(),
+        }
+    }
+
+    fn review_shell(&mut self) {
+        let steps = self.shell_steps();
+        if !steps.is_empty() {
+            self.dialog = Some(Dialog::Review {
+                steps,
+                chosen: Vec::new(),
+                shell: true,
+            });
         }
     }
 
     fn install(&mut self) -> Task<Message> {
-        let Some(opened) = &self.opened else {
-            return Task::none();
-        };
-        let Some(Dialog::Review { steps, chosen }) = self.dialog.take() else {
+        let Some(Dialog::Review {
+            steps,
+            chosen,
+            shell,
+        }) = self.dialog.take()
+        else {
             return Task::none();
         };
         let stop = Stop::default();
-        let backup = opened.path.clone();
+        // Not used by the steps for the shell.
+        let backup = self.opened.as_ref().map(|o| o.path.clone());
+        let backup = backup.unwrap_or_default();
         // One channel for everything, so the end can't overtake the last events.
         let (sender, receiver) = mpsc::unbounded();
         let work = {
@@ -1039,6 +1189,7 @@ impl App {
             fraction: 0.0,
             stop,
             finished: false,
+            shell,
         }));
         Task::batch([Task::future(work).discard(), Task::stream(receiver)])
     }
@@ -1053,6 +1204,9 @@ impl App {
 
     /// Whether the check after an installation is complete.
     pub fn verified(&self) -> bool {
+        if matches!(&self.dialog, Some(Dialog::Installing(i)) if i.shell) {
+            return self.shell.state.is_some();
+        }
         self.opened
             .as_ref()
             .is_some_and(|o| matches!(o.check, Check::Done(_) | Check::Failed(_)))
@@ -1328,6 +1482,11 @@ impl Install {
                 }
             }
         }
+    }
+
+    pub fn failed(&self) -> usize {
+        let failed = |s: &&(Step, StepState)| matches!(s.1, StepState::Failed(_));
+        self.steps.iter().filter(failed).count()
     }
 
     /// Of all steps, from 0 to 1.
@@ -1735,6 +1894,58 @@ mod tests {
         let _ = app.update(Message::RemoveFolder(0));
         let _ = app.update(Message::RemoveFolder(5));
         assert!(app.config.appimage_folders.is_empty());
+    }
+
+    #[test]
+    fn sets_up_the_shell() {
+        let mut app = app();
+        let _ = app.update(Message::Page(Page::Shell));
+        assert!(app.shell_steps().is_empty());
+        let state = ShellState {
+            home: "/home/me".into(),
+            zsh: true,
+            git: true,
+            oh_my_zsh: true,
+            plugins: vec![
+                "zsh-autosuggestions".into(),
+                "zsh-syntax-highlighting".into(),
+            ],
+            starship: Some("/usr/bin/starship".into()),
+            zshrc: true,
+            ..ShellState::default()
+        };
+        let _ = app.update(Message::ShellRead(Some(state.clone())));
+        let _ = app.update(Message::ShellOffers(Offers {
+            starship: Err("installed".into()),
+            presets: Ok(vec!["jetpack".into()]),
+            fonts: Err("offline".into()),
+        }));
+        let _ = app.update(Message::ShellReview);
+        assert!(app.dialog.is_none());
+
+        let _ = app.update(Message::ShellPreset(Some("jetpack".into())));
+        let _ = app.update(Message::ShellReview);
+        // No backup is open. The returned tasks are not run, so nothing is changed.
+        let _ = app.update(Message::Install);
+        let failed = Event::Finished(0, Err("broken".into()));
+        let _ = app.update(Message::Installing(failed));
+        let _ = app.update(Message::InstallFinished);
+        assert!(!app.verified());
+        let _ = app.update(Message::ShellRead(Some(state.clone())));
+        assert!(app.verified());
+        let _ = app.update(Message::Retry);
+        assert!(matches!(&app.dialog, Some(Dialog::Review { steps, .. }) if steps.len() == 1));
+
+        let _ = app.update(Message::Install);
+        let _ = app.update(Message::Installing(Event::Finished(0, Ok(()))));
+        let _ = app.update(Message::InstallFinished);
+        let _ = app.update(Message::ShellRead(Some(state)));
+        assert!(app.shell_steps().is_empty());
+        let _ = app.update(Message::CloseDialog);
+
+        // The list is on another page.
+        let _ = app.update(Message::Filter(Some(Source::Native)));
+        assert_eq!(app.page, Page::Installed);
     }
 
     fn new_version(kind: Option<update::Kind>) -> Update {

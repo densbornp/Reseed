@@ -8,6 +8,8 @@
 //! `restore` opens it, `settings`, `update` pretends there is a new version, `find` also searches a replacement, `review` also plans the installation
 //! and `install` REALLY INSTALLS its missing programs.
 //! `RESEED_THEME=light|dark` overrides the system theme.
+//! `RESEED_MOCK=1` shows made-up programs instead of the installed ones, see `mock.rs`. Of the
+//! scenes with a backup, only `restore` and `review` work with it.
 
 use std::time::Duration;
 
@@ -16,13 +18,15 @@ use iced::{Task, theme::Mode};
 use reseed_core::model::Source;
 
 use crate::app::{App, LIST, Message};
+use crate::mock;
 
 pub fn start() -> Task<Message> {
     if std::env::var_os("RESEED_SCREENSHOT").is_none() {
         return Task::none();
     }
     // Long enough for the scan to finish.
-    Task::perform(tokio::time::sleep(Duration::from_secs(5)), |()| {
+    let seconds = if mock::wanted() { 1 } else { 5 };
+    Task::perform(tokio::time::sleep(Duration::from_secs(seconds)), |()| {
         Message::DevScene
     })
 }
@@ -34,6 +38,13 @@ pub fn scene(app: &mut App) -> Task<Message> {
         _ => {}
     }
     let setup = match std::env::var("RESEED_SCENE").as_deref() {
+        Ok(scene @ ("restore" | "review")) if mock::wanted() => {
+            mock::open_backup(app);
+            if scene == "review" {
+                let _ = app.update(Message::Review);
+            }
+            Task::none()
+        }
         Ok("all") => Task::batch([
             app.update(Message::AllPackages(true)),
             operation::scroll_to(LIST, scrollable::AbsoluteOffset { x: 0.0, y: 9000.0 }),

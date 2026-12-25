@@ -247,7 +247,7 @@ pub struct App {
     /// In the order of [`Source::ALL`].
     pub scans: [ScanState; 3],
     /// Number of the current scan or check, so late results of older ones are ignored.
-    run: u32,
+    pub run: u32,
     pub query: String,
     pub filter: Option<Source>,
     pub all_packages: bool,
@@ -261,7 +261,7 @@ pub struct App {
     packages: Option<HashSet<String>>,
     /// The list of system packages has arrived or failed.
     packages_done: bool,
-    check_run: u32,
+    pub check_run: u32,
     find_run: u32,
     /// Icons of installed programs by technical name, for entries of a backup.
     pub icons: HashMap<String, AppIcon>,
@@ -284,6 +284,11 @@ pub struct App {
 
 impl App {
     pub fn new() -> (Self, Task<Message>) {
+        #[cfg(feature = "screenshot")]
+        if crate::mock::wanted() {
+            let app = crate::mock::app(|config| Self::with_config(config, false));
+            return (app, crate::dev::start());
+        }
         Self::with_config(Config::load(), true)
     }
 

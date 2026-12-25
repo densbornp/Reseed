@@ -17,13 +17,14 @@ iced.workspace = true
 image.workspace = true
 chrono.workspace = true
 rfd.workspace = true
+serde_json = { workspace = true, optional = true }
 
 [dev-dependencies]
 serde_json.workspace = true
 
 [features]
 # Dev tool: RESEED_SCREENSHOT=<file.png> saves a screenshot of the window and exits.
-screenshot = []
+screenshot = ["dep:serde_json"]
 
 # ---- Packages (see docs/RELEASING.md) ------------------------------------------------
 # Only glibc is linked; Wayland/X11, xkbcommon and GPU libraries are loaded at runtime

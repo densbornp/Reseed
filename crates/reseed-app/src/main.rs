@@ -2,6 +2,8 @@ mod app;
 #[cfg(feature = "screenshot")]
 mod dev;
 mod icons;
+#[cfg(feature = "screenshot")]
+mod mock;
 mod style;
 mod view;
 

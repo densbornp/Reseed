@@ -4,6 +4,17 @@ Back up the list of programs installed on your Linux system and reinstall them o
 same or another system. Native desktop app written in Rust with
 [iced](https://github.com/iced-rs/iced).
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/installed-dark.png">
+  <img src="docs/screenshots/installed.png" alt="List of installed programs with their version, origin and package type">
+</picture>
+
+| Restore a backup from another computer | See every command before it runs |
+| --- | --- |
+| ![Programs of a backup, marked as installed, available or without a match](docs/screenshots/restore.png) | ![Dialog that lists the commands of an installation](docs/screenshots/review.png) |
+
+The programs in the pictures are made up.
+
 ## Install
 
 Download a package from the [releases](https://github.com/densbornp/Reseed/releases)
@@ -138,6 +149,12 @@ Save a screenshot of the window (more options in `crates/reseed-app/src/dev.rs`)
 
 ```bash
 RESEED_SCREENSHOT=shot.png cargo run --release --features screenshot
+```
+
+The pictures at the top show made-up programs. Take them again after changes to the interface:
+
+```bash
+scripts/screenshots.sh
 ```
 
 How to make a release: [docs/RELEASING.md](docs/RELEASING.md)

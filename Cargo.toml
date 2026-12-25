@@ -18,7 +18,9 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "serd
 sha2 = "0.11"
 zip = { version = "9", default-features = false }
 rfd = "0.18"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "time"] }
+# HTTPS with rustls, so no OpenSSL is needed.
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "system-proxy"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "time", "sync", "io-util"] }
 iced = { version = "0.14", features = ["tokio", "svg", "image-without-codecs", "advanced"] }
 # Same major version as iced uses; only the formats that application icons come in.
 image = { version = "0.25", default-features = false, features = ["png"] }

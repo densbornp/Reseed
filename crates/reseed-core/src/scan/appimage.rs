@@ -99,7 +99,7 @@ fn inspect(path: &Path) -> Option<(u64, Option<String>)> {
     is_appimage(&header).then(|| (meta.len(), update_info(&mut file, &header)))
 }
 
-fn is_appimage(header: &[u8; 64]) -> bool {
+pub(crate) fn is_appimage(header: &[u8; 64]) -> bool {
     header.starts_with(b"\x7fELF") && matches!(&header[8..11], b"AI\x01" | b"AI\x02")
 }
 

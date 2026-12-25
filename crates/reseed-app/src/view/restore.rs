@@ -1,16 +1,18 @@
 //! An opened backup, compared with this system.
 
-use iced::widget::{column, container, row, text};
-use iced::{Alignment, Element, Length};
+use iced::widget::{button, column, container, row, space, text, tooltip};
+use iced::{Alignment, Element, Length, Padding};
 use reseed_core::backup::{Entry, Kind};
 use reseed_core::model::Source;
+use reseed_core::restore::Action;
 use reseed_core::system::Manager;
 
+use super::installed::tick;
 use super::list::{Info, badge, info_row, list};
-use super::{page_frame, primary, programs, secondary, segments, title};
-use crate::app::{App, Message, Opened, Show};
+use super::{message, page_frame, primary, programs, secondary, segments, title};
+use crate::app::{App, Check, Message, Opened, Show};
 use crate::icons::{Icon, icon};
-use crate::style::{self, BOLD};
+use crate::style::{self, BOLD, Tone};
 
 impl App {
     pub(super) fn restore_page(&self) -> Element<'_, Message> {
@@ -19,7 +21,7 @@ impl App {
             None => {
                 let page = self.add_notices(column![title(
                     "Restore".into(),
-                    "Compare a backup with this system".into()
+                    "Install programs from a backup".into()
                 )]);
                 page_frame(page.push(nothing_open()))
             }
@@ -58,23 +60,77 @@ impl App {
         };
         let rows = list(self.visible_entries.len(), self.scroll, empty, |i| {
             let (entry, installed) = self.entry(self.visible_entries[i])?;
-            Some(self.entry_row(entry, installed, backup.system.manager))
+            Some(self.entry_row(
+                self.visible_entries[i],
+                entry,
+                installed,
+                backup.system.manager,
+            ))
         });
-        let page = self.add_notices(column![header, self.search()]);
-        page_frame(page.push(rows))
+        let mut page = self.add_notices(column![header, self.search()]);
+        if let Check::Failed(reason) = &opened.check {
+            let content = format!("It could not be checked what is available: {reason}");
+            page = page.push(message(Icon::Alert, content, None, style::notice));
+        }
+        page_frame(page.push(column![self.choice(opened), rows].spacing(10)))
+    }
+
+    /// Ticks everything shown that can be installed, and starts the installation.
+    fn choice(&self, opened: &Opened) -> Element<'_, Message> {
+        let (mut shown, mut ticked) = (0, 0);
+        for i in self.shown_installable() {
+            shown += 1;
+            ticked += usize::from(self.is_chosen(i));
+        }
+        let all = shown > 0 && ticked == shown;
+        let total = self.chosen().len();
+        let label = match opened.check {
+            Check::Waiting | Check::Running => "Checking what is available…".into(),
+            _ if total > ticked => format!(
+                "{ticked} of {shown} available selected, {} more not shown",
+                total - ticked
+            ),
+            _ => format!("{ticked} of {shown} available selected"),
+        };
+        row![
+            container(tick(
+                all,
+                (shown > 0).then_some(Message::ToggleShownEntries(!all))
+            ))
+            .padding(Padding::default().left(17)),
+            text(label).size(13).style(style::muted_text),
+            space::horizontal(),
+            primary(
+                format!("Install {}…", programs(total)),
+                (total > 0).then_some(Message::Review)
+            ),
+        ]
+        .spacing(14)
+        .align_y(Alignment::Center)
+        .into()
     }
 
     fn entry_row<'a>(
         &'a self,
+        i: usize,
         entry: &'a Entry,
         installed: Option<bool>,
         manager: Option<Manager>,
     ) -> Element<'a, Message> {
         let source = entry.source();
-        let status = match installed {
-            Some(true) => "Installed",
-            Some(false) => "Missing",
-            None => "Unknown",
+        let checking = self
+            .opened
+            .as_ref()
+            .is_some_and(|o| matches!(o.check, Check::Waiting | Check::Running));
+        let (status, tone, reason) = match (installed, self.action(i)) {
+            (Some(true), _) => ("Installed", Tone::Good, None),
+            (_, Some(Action::Unavailable(reason))) => {
+                (reason.label(), Tone::Problem, Some(reason.explain()))
+            }
+            (_, Some(_)) => ("Available", Tone::Ready, None),
+            _ if checking => ("Checking…", Tone::Unknown, None),
+            (Some(false), None) => ("Missing", Tone::Problem, None),
+            (None, None) => ("Unknown", Tone::Unknown, None),
         };
         let info = Info {
             icon: self.icons.get(entry.technical_name()),
@@ -90,10 +146,37 @@ impl App {
                 Source::AppImage => "AppImage",
             },
         };
-        let trailing = container(badge(status, style::status(installed)))
-            .width(72)
-            .align_x(Alignment::End);
-        info_row(None, info, Some(trailing.into()))
+        let mut label = badge(status, style::status(tone));
+        if let Some(reason) = reason {
+            label = tooltip(
+                label,
+                container(text(reason).size(12))
+                    .padding([7, 10])
+                    .max_width(300)
+                    .style(style::dialog),
+                tooltip::Position::Left,
+            )
+            .into();
+        }
+        let trailing = container(label).width(98).align_x(Alignment::End);
+        let installable = self.installable(i);
+        let toggle = installable.then_some(Message::ToggleEntry(i));
+        let leading = if installable {
+            tick(self.is_chosen(i), toggle.clone())
+        } else {
+            space::horizontal().width(17).into()
+        };
+        button(info_row(Some(leading), info, Some(trailing.into())))
+            .padding(0)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(if installable {
+                style::row
+            } else {
+                style::plain_row
+            })
+            .on_press_maybe(toggle)
+            .into()
     }
 }
 
@@ -102,7 +185,7 @@ fn nothing_open<'a>() -> Element<'a, Message> {
         column![
             icon(Icon::Open, 40.0, style::muted),
             text("Open a backup").size(17).font(BOLD),
-            text("See which of its programs are missing on this system.")
+            text("See which of its programs are missing here, and install them.")
                 .size(13)
                 .style(style::muted_text),
             primary("Open backup…".into(), Some(Message::ChooseBackup)),

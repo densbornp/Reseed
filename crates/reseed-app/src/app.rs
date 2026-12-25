@@ -1,17 +1,20 @@
 //! Application state and what changes it. Drawing is in [`crate::view`].
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use iced::futures::channel::mpsc;
 use iced::keyboard::{self, Key, key::Named};
 use iced::widget::{operation, scrollable};
 use iced::{Subscription, Task, Theme, theme::Mode};
 use reseed_core::backup::{self, Backup, BackupError, Entry, Progress, Request};
 use reseed_core::compare::{Installed, same_manager};
 use reseed_core::config::Config;
+use reseed_core::install::{self, Event, Stop};
 use reseed_core::model::{Origin, Program, Source};
+use reseed_core::restore::{self, Action, Step};
 use reseed_core::scan::{ScanError, installed_packages, scan};
 use reseed_core::system::System;
 
@@ -58,6 +61,41 @@ pub enum Dialog {
         links: Vec<(PathBuf, String, String)>,
     },
     Saving(Arc<Progress>),
+    /// What would be done to install the chosen entries.
+    Review {
+        steps: Vec<Step>,
+        chosen: Vec<usize>,
+    },
+    Installing(Install),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StepState {
+    Waiting,
+    Running,
+    Done,
+    Failed(String),
+}
+
+/// A running or finished installation.
+pub struct Install {
+    pub steps: Vec<(Step, StepState)>,
+    /// Entries of the backup that should be installed.
+    chosen: Vec<usize>,
+    pub log: VecDeque<String>,
+    /// Of the current download.
+    pub fraction: f32,
+    pub stop: Stop,
+    pub finished: bool,
+}
+
+/// Whether it is known what can be installed from the opened backup.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Check {
+    Waiting,
+    Running,
+    Done(HashMap<usize, Action>),
+    Failed(String),
 }
 
 pub struct Notice {
@@ -71,6 +109,9 @@ pub struct Opened {
     pub backup: Backup,
     /// Per entry; `None` if unknown, e.g. while still scanning.
     pub installed: Vec<Option<bool>>,
+    pub check: Check,
+    /// Entries that can be installed but shouldn't be.
+    unticked: HashSet<usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -98,6 +139,18 @@ pub enum Message {
     Open(Option<PathBuf>),
     Loaded(PathBuf, Result<Backup, BackupError>),
     Show(Show),
+    Checked {
+        run: u32,
+        result: Result<HashMap<usize, Action>, ScanError>,
+    },
+    ToggleEntry(usize),
+    ToggleShownEntries(bool),
+    Review,
+    Install,
+    Installing(Event),
+    InstallFinished,
+    /// Plans the entries that are still missing again.
+    Retry,
     CloseNotice,
     Escape,
     Scanned {
@@ -123,7 +176,7 @@ pub struct App {
     pub system: System,
     /// In the order of [`Source::ALL`].
     pub scans: [ScanState; 3],
-    /// Number of the current scan, so late results of an older one are ignored.
+    /// Number of the current scan or check, so late results of older ones are ignored.
     run: u32,
     pub query: String,
     pub filter: Option<Source>,
@@ -136,6 +189,9 @@ pub struct App {
     known: HashSet<String>,
     /// All installed system packages; `None` until known.
     packages: Option<HashSet<String>>,
+    /// The list of system packages has arrived or failed.
+    packages_done: bool,
+    check_run: u32,
     /// Icons of installed programs by technical name, for entries of a backup.
     pub icons: HashMap<String, AppIcon>,
     pub dialog: Option<Dialog>,
@@ -169,11 +225,13 @@ impl App {
             selected: HashSet::new(),
             known: HashSet::new(),
             packages: None,
+            packages_done: false,
+            check_run: 0,
             icons: HashMap::new(),
             dialog: None,
             notice: None,
             opened: None,
-            show: Show::All,
+            show: Show::Missing,
             visible_entries: Vec::new(),
             config,
             quitting: false,
@@ -226,15 +284,16 @@ impl App {
                     };
                     self.refresh();
                 }
-                Task::none()
+                self.check_backup()
             }
             Message::Packages { run, result } => {
                 if run == self.run {
                     // The scan of the same source already shows why it failed.
                     self.packages = result.ok();
+                    self.packages_done = true;
                     self.refresh();
                 }
-                Task::none()
+                self.check_backup()
             }
             // Shortcuts must not act on what a dialog covers.
             Message::Rescan
@@ -292,6 +351,9 @@ impl App {
                 match &self.dialog {
                     // Closes by itself once the unfinished file is cleaned up.
                     Some(Dialog::Saving(progress)) => progress.cancel(),
+                    Some(Dialog::Installing(install)) if !install.finished => {
+                        install.stop.request();
+                    }
                     _ => self.dialog = None,
                 }
                 Task::none()
@@ -304,11 +366,14 @@ impl App {
             },
             Message::Save(path) => path.map_or_else(Task::none, |path| self.save(path)),
             Message::Quit => {
-                let Some(Dialog::Saving(progress)) = &self.dialog else {
-                    return iced::exit();
-                };
-                // Leave once the unfinished file is cleaned up.
-                progress.cancel();
+                // Leave once unfinished work is stopped and cleaned up.
+                match &self.dialog {
+                    Some(Dialog::Saving(progress)) => progress.cancel(),
+                    Some(Dialog::Installing(install)) if !install.finished => {
+                        install.stop.request();
+                    }
+                    _ => return iced::exit(),
+                }
                 self.quitting = true;
                 Task::none()
             }
@@ -341,12 +406,14 @@ impl App {
                 match result {
                     Ok(backup) => {
                         self.notice = None;
-                        self.show = Show::All;
+                        self.show = Show::Missing;
                         self.query.clear();
                         self.filter = None;
                         self.opened = Some(Opened {
                             path,
                             installed: Vec::new(),
+                            check: Check::Waiting,
+                            unticked: HashSet::new(),
                             backup,
                         });
                     }
@@ -358,7 +425,63 @@ impl App {
                         });
                     }
                 }
-                self.refresh_from_top()
+                Task::batch([self.refresh_from_top(), self.check_backup()])
+            }
+            Message::Checked { run, result } => {
+                if run == self.check_run
+                    && let Some(opened) = &mut self.opened
+                {
+                    opened.check = match result {
+                        Ok(actions) => Check::Done(actions),
+                        Err(e) => Check::Failed(e.to_string()),
+                    };
+                }
+                Task::none()
+            }
+            Message::ToggleEntry(i) => {
+                if let Some(opened) = &mut self.opened
+                    && !opened.unticked.remove(&i)
+                {
+                    opened.unticked.insert(i);
+                }
+                Task::none()
+            }
+            Message::ToggleShownEntries(on) => {
+                let shown: Vec<usize> = self.shown_installable().collect();
+                if let Some(opened) = &mut self.opened {
+                    for i in shown {
+                        if on {
+                            opened.unticked.remove(&i);
+                        } else {
+                            opened.unticked.insert(i);
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Message::Review if self.dialog.is_none() => {
+                self.review(self.chosen());
+                Task::none()
+            }
+            Message::Review => Task::none(),
+            Message::Retry => {
+                self.review(self.still_missing());
+                Task::none()
+            }
+            Message::Install => self.install(),
+            Message::Installing(event) => {
+                if let Some(Dialog::Installing(install)) = &mut self.dialog {
+                    install.apply(event);
+                }
+                Task::none()
+            }
+            Message::InstallFinished if self.quitting => iced::exit(),
+            Message::InstallFinished => {
+                if let Some(Dialog::Installing(install)) = &mut self.dialog {
+                    install.finished = true;
+                }
+                // Only what is really there afterwards counts as installed.
+                self.rescan()
             }
             Message::Show(show) => {
                 self.show = show;
@@ -368,6 +491,8 @@ impl App {
                 self.notice = None;
                 Task::none()
             }
+            // Too easy to press by accident to stop an installation.
+            Message::Escape if self.installing() => Task::none(),
             Message::Escape if self.dialog.is_some() => self.update(Message::CloseDialog),
             Message::Rescan if self.scanning() => Task::none(),
             Message::Rescan => self.rescan(),
@@ -412,6 +537,10 @@ impl App {
         self.run += 1;
         self.scans = [const { ScanState::Running }; 3];
         self.packages = None;
+        self.packages_done = false;
+        if let Some(opened) = &mut self.opened {
+            opened.check = Check::Waiting;
+        }
         self.refresh();
         // Each source reports on its own, so fast ones show up immediately.
         let run = self.run;
@@ -443,6 +572,128 @@ impl App {
                 self.icons.insert(icon_key(&item.program), icon.clone());
             }
         }
+    }
+
+    /// Finds out what can be installed, once it is known what is missing.
+    fn check_backup(&mut self) -> Task<Message> {
+        let ready = self.packages_done && !self.scanning();
+        let Some(opened) = self.opened.as_mut().filter(|_| ready) else {
+            return Task::none();
+        };
+        if opened.check != Check::Waiting {
+            return Task::none();
+        }
+        opened.check = Check::Running;
+        self.check_run += 1;
+        let run = self.check_run;
+        let missing: Vec<usize> = opened
+            .installed
+            .iter()
+            .enumerate()
+            .filter(|(_, installed)| **installed == Some(false))
+            .map(|(i, _)| i)
+            .collect();
+        let (backup, system) = (opened.backup.clone(), self.system.clone());
+        Task::perform(
+            async move { restore::check(&backup, &missing, &system).await },
+            move |result| Message::Checked { run, result },
+        )
+    }
+
+    /// The missing entry can be installed, and how.
+    pub fn action(&self, i: usize) -> Option<&Action> {
+        match &self.opened.as_ref()?.check {
+            Check::Done(actions) => actions.get(&i),
+            _ => None,
+        }
+    }
+
+    pub fn installable(&self, i: usize) -> bool {
+        self.action(i)
+            .is_some_and(|a| !matches!(a, Action::Unavailable(_)))
+    }
+
+    pub fn is_chosen(&self, i: usize) -> bool {
+        let unticked = self
+            .opened
+            .as_ref()
+            .is_some_and(|o| o.unticked.contains(&i));
+        self.installable(i) && !unticked
+    }
+
+    /// Entries to install, including those hidden by a filter or search.
+    pub fn chosen(&self) -> Vec<usize> {
+        let count = self.count_entries(None);
+        (0..count).filter(|i| self.is_chosen(*i)).collect()
+    }
+
+    pub fn shown_installable(&self) -> impl Iterator<Item = usize> {
+        let shown = self.visible_entries.iter().copied();
+        shown.filter(|i| self.installable(*i))
+    }
+
+    fn review(&mut self, chosen: Vec<usize>) {
+        let list: Vec<(&str, &Action)> = chosen
+            .iter()
+            .filter_map(|i| Some((self.entry(*i)?.0.name.as_str(), self.action(*i)?)))
+            .collect();
+        let steps = restore::plan(&list, &restore::appimage_folder());
+        if !steps.is_empty() {
+            self.dialog = Some(Dialog::Review { steps, chosen });
+        }
+    }
+
+    fn install(&mut self) -> Task<Message> {
+        let Some(opened) = &self.opened else {
+            return Task::none();
+        };
+        let Some(Dialog::Review { steps, chosen }) = self.dialog.take() else {
+            return Task::none();
+        };
+        let stop = Stop::default();
+        let backup = opened.path.clone();
+        // One channel for everything, so the end can't overtake the last events.
+        let (sender, receiver) = mpsc::unbounded();
+        let work = {
+            let (steps, stop) = (steps.clone(), stop.clone());
+            async move {
+                // Sending fails only if the app is closing.
+                install::run(&steps, &backup, &stop, &|event| {
+                    let _ = sender.unbounded_send(Message::Installing(event));
+                })
+                .await;
+                let _ = sender.unbounded_send(Message::InstallFinished);
+            }
+        };
+        self.dialog = Some(Dialog::Installing(Install {
+            steps: steps.into_iter().map(|s| (s, StepState::Waiting)).collect(),
+            chosen,
+            log: VecDeque::new(),
+            fraction: 0.0,
+            stop,
+            finished: false,
+        }));
+        Task::batch([Task::future(work).discard(), Task::stream(receiver)])
+    }
+
+    fn installing(&self) -> bool {
+        matches!(&self.dialog, Some(Dialog::Installing(i)) if !i.finished)
+    }
+
+    /// Whether the check after an installation is complete.
+    pub fn verified(&self) -> bool {
+        self.opened
+            .as_ref()
+            .is_some_and(|o| matches!(o.check, Check::Done(_) | Check::Failed(_)))
+    }
+
+    /// Entries that should have been installed but were not.
+    pub fn still_missing(&self) -> Vec<usize> {
+        let Some(Dialog::Installing(install)) = &self.dialog else {
+            return Vec::new();
+        };
+        let missing = |i: &&usize| self.entry(**i).is_some_and(|(_, on)| on != Some(true));
+        install.chosen.iter().filter(missing).copied().collect()
     }
 
     fn backup_options(&self) -> Dialog {
@@ -673,6 +924,44 @@ impl App {
         visible.sort();
         self.visible_entries = visible.into_iter().map(|(_, i)| i).collect();
         self.opened = Some(opened);
+    }
+}
+
+impl Install {
+    fn apply(&mut self, event: Event) {
+        const MAX_LINES: usize = 500;
+        let mut set = |i: usize, state| {
+            if let Some(step) = self.steps.get_mut(i) {
+                step.1 = state;
+            }
+        };
+        match event {
+            Event::Started(i) => {
+                set(i, StepState::Running);
+                self.fraction = 0.0;
+            }
+            Event::Finished(i, result) => {
+                set(
+                    i,
+                    result.map_or_else(StepState::Failed, |()| StepState::Done),
+                );
+                self.fraction = 0.0;
+            }
+            Event::Progress(fraction) => self.fraction = fraction,
+            Event::Line(line) => {
+                self.log.push_back(line);
+                if self.log.len() > MAX_LINES {
+                    self.log.pop_front();
+                }
+            }
+        }
+    }
+
+    /// Of all steps, from 0 to 1.
+    pub fn progress(&self) -> f32 {
+        let done = |s: &&(Step, StepState)| matches!(s.1, StepState::Done | StepState::Failed(_));
+        let done = self.steps.iter().filter(done).count();
+        (done as f32 + self.fraction) / self.steps.len().max(1) as f32
     }
 }
 
@@ -944,6 +1233,90 @@ mod tests {
         ));
         assert!(app.opened.is_some());
         assert!(!app.notice.as_ref().unwrap().ok);
+    }
+
+    fn package(id: &str) -> Action {
+        Action::Package(id.into())
+    }
+
+    /// With an opened backup of which Vim and GIMP are missing.
+    fn restoring() -> App {
+        let mut app = app();
+        let _ = app.update(Message::Scanned {
+            run: app.run,
+            source: Source::Flatpak,
+            result: Ok(vec![]),
+        });
+        let _ = app.update(Message::Loaded("/b.json".into(), Ok(backup())));
+        let _ = app.update(Message::Packages {
+            run: app.run,
+            result: Ok(["zed.x86_64".to_string()].into()),
+        });
+        assert_eq!(app.opened.as_ref().unwrap().check, Check::Running);
+        let gone = Action::Unavailable(restore::Reason::NotFound);
+        let _ = app.update(Message::Checked {
+            run: app.check_run,
+            result: Ok([(1, package("vim.x86_64")), (2, gone)].into()),
+        });
+        app
+    }
+
+    #[test]
+    fn only_available_entries_can_be_chosen() {
+        let mut app = restoring();
+        assert_eq!(app.visible_entries, [2, 1]);
+        assert_eq!(app.chosen(), [1]);
+        let _ = app.update(Message::ToggleEntry(1));
+        assert!(app.chosen().is_empty());
+        let _ = app.update(Message::Review);
+        assert!(app.dialog.is_none());
+        let _ = app.update(Message::ToggleShownEntries(true));
+        assert_eq!(app.chosen(), [1]);
+        // Results of an older check are ignored.
+        let _ = app.update(Message::Checked {
+            run: app.check_run - 1,
+            result: Ok(HashMap::new()),
+        });
+        assert_eq!(app.chosen(), [1]);
+    }
+
+    #[test]
+    fn installs_after_a_review_and_offers_a_retry() {
+        let mut app = restoring();
+        let _ = app.update(Message::Install);
+        assert!(app.dialog.is_none(), "needs a review first");
+        let _ = app.update(Message::Review);
+        assert!(matches!(&app.dialog, Some(Dialog::Review { steps, .. }) if steps.len() == 1));
+        // The returned task is dropped here, so nothing is really installed.
+        let _ = app.update(Message::Install);
+        let _ = app.update(Message::Installing(Event::Started(0)));
+        let _ = app.update(Message::Escape);
+        assert!(app.installing());
+        let failed = Event::Finished(0, Err("no".into()));
+        let _ = app.update(Message::Installing(failed));
+        let _ = app.update(Message::InstallFinished);
+        assert!(!app.installing());
+        assert!(!app.verified());
+
+        for source in Source::ALL {
+            let _ = app.update(Message::Scanned {
+                run: app.run,
+                source,
+                result: Ok(vec![]),
+            });
+        }
+        let _ = app.update(Message::Packages {
+            run: app.run,
+            result: Ok(HashSet::new()),
+        });
+        let _ = app.update(Message::Checked {
+            run: app.check_run,
+            result: Ok([(1, package("vim.x86_64"))].into()),
+        });
+        assert!(app.verified());
+        assert_eq!(app.still_missing(), [1]);
+        let _ = app.update(Message::Retry);
+        assert!(matches!(app.dialog, Some(Dialog::Review { .. })));
     }
 
     #[test]

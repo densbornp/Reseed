@@ -5,7 +5,8 @@
 //! ```
 //! Scenes: `main` (default), `all` (all packages, scrolled down), `appimage`, `search`,
 //! `dialog`, `save` and `restore`. `save` writes the backup `RESEED_FILE` with AppImage files,
-//! `restore` opens it.
+//! `restore` opens it, `review` also plans the installation
+//! and `install` REALLY INSTALLS its missing programs.
 //! `RESEED_THEME=light|dark` overrides the system theme.
 
 use std::time::Duration;
@@ -45,10 +46,33 @@ pub fn scene(app: &mut App) -> Task<Message> {
             app.update(Message::Save(file()))
         }
         Ok("restore") => app.update(Message::Open(file())),
+        Ok(scene @ ("review" | "install")) => {
+            let later = |seconds, message| {
+                Task::perform(
+                    tokio::time::sleep(Duration::from_secs(seconds)),
+                    move |()| message,
+                )
+            };
+            let install = if scene == "install" {
+                later(5, Message::Install)
+            } else {
+                Task::none()
+            };
+            Task::batch([
+                app.update(Message::Open(file())),
+                later(4, Message::Review),
+                install,
+            ])
+        }
         Ok("search") => app.update(Message::Search("video".into())),
         _ => Task::none(),
     };
-    let shot = Task::perform(tokio::time::sleep(Duration::from_secs(1)), |()| ())
+    // Seconds until the screenshot, for scenes that take longer.
+    let wait = std::env::var("RESEED_WAIT")
+        .ok()
+        .and_then(|w| w.parse().ok());
+    let wait = wait.unwrap_or(1);
+    let shot = Task::perform(tokio::time::sleep(Duration::from_secs(wait)), |()| ())
         .then(|()| iced::window::latest())
         .and_then(iced::window::screenshot)
         .map(Message::DevShot);

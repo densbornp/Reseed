@@ -190,12 +190,45 @@ fn message(theme: &Theme, color: Color) -> container::Style {
     }
 }
 
-/// Whether a backup entry is installed; `None` is unknown.
-pub fn status(installed: Option<bool>) -> impl Fn(&Theme) -> container::Style {
-    move |theme| match installed {
-        Some(true) => tinted_box(theme, theme.palette().success, 999.0),
-        Some(false) => tinted_box(theme, theme.palette().warning, 999.0),
-        None => tinted_box(theme, muted(theme), 999.0),
+/// What the state of a backup entry means for the user.
+#[derive(Debug, Clone, Copy)]
+pub enum Tone {
+    Good,
+    Ready,
+    Problem,
+    Unknown,
+}
+
+pub fn status(tone: Tone) -> impl Fn(&Theme) -> container::Style {
+    move |theme| {
+        let color = match tone {
+            Tone::Good => theme.palette().success,
+            Tone::Ready => source_color(Source::Native),
+            Tone::Problem => theme.palette().warning,
+            Tone::Unknown => muted(theme),
+        };
+        tinted_box(theme, color, 999.0)
+    }
+}
+
+pub fn success(theme: &Theme) -> Color {
+    theme.palette().success
+}
+
+pub fn danger(theme: &Theme) -> Color {
+    theme.palette().danger
+}
+
+/// Background of commands and their output.
+pub fn terminal(theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(sunken(theme).into()),
+        border: Border {
+            color: line(theme),
+            width: 1.0,
+            radius: RADIUS_SM.into(),
+        },
+        ..Default::default()
     }
 }
 
@@ -270,6 +303,11 @@ pub fn row(theme: &Theme, status: button::Status) -> button::Style {
     let mut style = base_button(bg, theme.palette().text, Color::TRANSPARENT);
     style.border.radius = 0.0.into();
     style
+}
+
+/// A row that can't be clicked.
+pub fn plain_row(theme: &Theme, _status: button::Status) -> button::Style {
+    base_button(None, theme.palette().text, Color::TRANSPARENT)
 }
 
 pub fn tick(theme: &Theme, status: checkbox::Status) -> checkbox::Style {

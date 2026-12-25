@@ -1,6 +1,6 @@
 //! Lists installed programs, one module per source.
 
-mod appimage;
+pub(crate) mod appimage;
 mod dnf;
 mod flatpak;
 
@@ -57,7 +57,11 @@ async fn blocking<T: Send + 'static>(
 
 /// Runs a command with untranslated output and returns what it printed.
 /// `any_status` accepts a failing exit status, for tools that use it as a hint.
-async fn output(program: &str, args: &[&str], any_status: bool) -> Result<String, ScanError> {
+pub(crate) async fn output(
+    program: &str,
+    args: &[&str],
+    any_status: bool,
+) -> Result<String, ScanError> {
     let out = Command::new(program)
         .args(args)
         .env("LC_ALL", "C.UTF-8")

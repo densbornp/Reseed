@@ -20,7 +20,7 @@ const FORMAT: &str = "reseed-backup";
 /// Raise only for changes that older versions of Reseed would misread.
 const VERSION: u32 = 1;
 const LIST_FILE: &str = "backup.json";
-const APPIMAGE_FOLDER: &str = "appimages/";
+pub(crate) const APPIMAGE_FOLDER: &str = "appimages/";
 /// Far more than any real list needs, so a damaged file can't fill the memory.
 const MAX_LIST: u64 = 64 * 1024 * 1024;
 
@@ -437,10 +437,11 @@ fn parse(text: &[u8], in_archive: impl Fn(&str) -> bool) -> Result<Backup, Backu
 /// Backups can come from other people. Their values end up in commands and file names,
 /// so nothing may look like an option or point outside a folder.
 fn check(entry: &Entry, in_archive: impl Fn(&str) -> bool) -> Result<(), &'static str> {
+    // A strict list, because package managers treat e.g. "*" and "@" specially.
     let word = |s: &str| {
-        !s.is_empty()
-            && !s.starts_with('-')
-            && !s.contains(|c: char| c.is_whitespace() || c.is_control() || c == '/')
+        s.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "._+-~:".contains(c))
     };
     let file = |s: &str| {
         !matches!(s, "" | "." | "..") && !s.contains(|c: char| c.is_control() || c == '/')
@@ -684,6 +685,8 @@ mod tests {
         assert!(ok(&native("gtk+3.0")));
         assert!(!ok(&native("--installroot=/x")));
         assert!(!ok(&native("a b")));
+        assert!(!ok(&native("*")));
+        assert!(!ok(&native("@core")));
         assert!(!ok(&native("")));
         assert!(ok(&appimage("My App.AppImage", "\"appimages/a\"")));
         assert!(!ok(&appimage("../a", "null")));

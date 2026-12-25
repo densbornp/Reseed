@@ -6,12 +6,12 @@ same or another system. Native desktop app written in Rust with
 
 ## Status
 
-Early development. Reseed can back up the list of your programs and compare a backup with
-a system, but it **can't install anything yet**.
+Early development. Reseed can back up your programs and restore them on Fedora and its
+relatives. On other distributions only Flatpaks and AppImages work so far.
 
 - [x] 1. List programs: dnf packages, Flatpaks and AppImages
 - [x] 2. Export and import backups
-- [ ] 3. Restore on Fedora
+- [x] 3. Restore on Fedora
 - [ ] 4. apt, pacman and zypper, and restoring across distributions
 - [ ] 5. Packages and releases
 
@@ -36,7 +36,7 @@ The finished program is `target/release/reseed`.
 **Apps** shows programs that have a menu entry. **All packages** adds command line tools,
 libraries, fonts and everything else.
 
-Reseed needs no root rights and never starts the AppImages it finds.
+Reseed never runs as root and never starts the AppImages it finds.
 
 ## Backups
 
@@ -48,7 +48,22 @@ Reseed needs no root rights and never starts the AppImages it finds.
 Many AppImages don't say where they came from. You can add a download link for those; Reseed
 remembers it in `~/.config/reseed/config.json`.
 
-**Restore** opens a backup and shows which of its programs are missing on this system.
+## Restoring
+
+**Restore** → open a backup → tick programs → **Install**. Reseed first shows the exact
+commands and downloads, and only starts after you confirm.
+
+| Source | How |
+| --- | --- |
+| System packages | One `dnf install` through `pkexec`, which asks for your password |
+| Flatpak | From the same remote, for you or the whole system as before. Flathub is set up if it is missing. |
+| AppImage | From the backup, its update information or your link, into `~/AppImages` (or `~/Applications` if only that exists) |
+
+- Programs are installed in their current version, not the one from the backup.
+- Restoring never removes programs and never replaces AppImages.
+- Missing package repositories and Flatpak remotes other than Flathub are only named: adding
+  one means trusting its owner, so that is up to you.
+- AppImages get no menu entry.
 
 ## Shortcuts
 
@@ -71,6 +86,7 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace
 cargo run --release -p reseed-core --example scan   # counts and timings in the terminal
 cargo run --release -p reseed-core --example backup -- test.json   # back up and compare
+cargo run --release -p reseed-core --example restore -- test.json  # show what would be installed
 ```
 
 Save a screenshot of the window (more options in `crates/reseed-app/src/dev.rs`):

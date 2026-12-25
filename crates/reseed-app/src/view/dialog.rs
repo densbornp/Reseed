@@ -37,10 +37,16 @@ impl App {
             ]
             .spacing(18)
             .into(),
+            Dialog::Review { steps, .. } => self.review_steps(steps),
+            Dialog::Installing(install) => self.installation(install),
+        };
+        let width = match dialog {
+            Dialog::Options { .. } | Dialog::Saving(_) => 560,
+            Dialog::Review { .. } | Dialog::Installing(_) => 720,
         };
         container(content)
             .padding(22)
-            .max_width(560)
+            .max_width(width)
             .style(style::dialog)
             .into()
     }
@@ -156,7 +162,7 @@ impl App {
     }
 }
 
-fn hint<'a>(content: String) -> Element<'a, Message> {
+pub(super) fn hint<'a>(content: String) -> Element<'a, Message> {
     text(content)
         .size(13)
         .width(Length::Fill)
@@ -164,8 +170,12 @@ fn hint<'a>(content: String) -> Element<'a, Message> {
         .into()
 }
 
-fn cancel<'a>() -> Element<'a, Message> {
-    button(text("Cancel").size(14))
+pub(super) fn cancel<'a>() -> Element<'a, Message> {
+    close("Cancel")
+}
+
+pub(super) fn close<'a>(label: &'a str) -> Element<'a, Message> {
+    button(text(label).size(14))
         .padding([8, 15])
         .style(style::secondary)
         .on_press(Message::CloseDialog)

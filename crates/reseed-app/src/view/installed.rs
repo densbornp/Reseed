@@ -124,7 +124,7 @@ impl App {
     }
 }
 
-fn tick<'a>(on: bool, message: Option<Message>) -> Element<'a, Message> {
+pub(super) fn tick<'a>(on: bool, message: Option<Message>) -> Element<'a, Message> {
     checkbox(on)
         .size(17)
         .style(style::tick)

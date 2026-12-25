@@ -1,6 +1,7 @@
 //! The window: navigation on the left, the current page on the right.
 
 mod dialog;
+mod install;
 mod installed;
 mod list;
 mod restore;

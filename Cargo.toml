@@ -1,0 +1,23 @@
+[workspace]
+resolver = "3"
+members = ["crates/reseed-core", "crates/reseed-app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+license = "MIT"
+authors = ["Philip Densborn"]
+
+[workspace.dependencies]
+reseed-core = { path = "crates/reseed-core" }
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "time"] }
+iced = { version = "0.14", features = ["tokio", "svg", "image-without-codecs", "advanced"] }
+# Same major version as iced uses; only the formats that application icons come in.
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

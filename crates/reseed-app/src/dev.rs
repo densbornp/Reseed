@@ -1,0 +1,63 @@
+//! Dev tool (feature `screenshot`): render the window, save a PNG, exit.
+//!
+//! ```text
+//! RESEED_SCREENSHOT=shot.png RESEED_SCENE=all cargo run --features screenshot
+//! ```
+//! Scenes: `main` (default), `all` (all packages, scrolled down), `appimage`, `search`.
+//! `RESEED_THEME=light|dark` overrides the system theme.
+
+use std::time::Duration;
+
+use iced::widget::{operation, scrollable};
+use iced::{Task, theme::Mode};
+use reseed_core::model::Source;
+
+use crate::app::{App, LIST, Message};
+
+pub fn start() -> Task<Message> {
+    if std::env::var_os("RESEED_SCREENSHOT").is_none() {
+        return Task::none();
+    }
+    // Long enough for the scan to finish.
+    Task::perform(tokio::time::sleep(Duration::from_secs(5)), |()| {
+        Message::DevScene
+    })
+}
+
+pub fn scene(app: &mut App) -> Task<Message> {
+    match std::env::var("RESEED_THEME").as_deref() {
+        Ok("dark") => drop(app.update(Message::SystemTheme(Mode::Dark))),
+        Ok("light") => drop(app.update(Message::SystemTheme(Mode::Light))),
+        _ => {}
+    }
+    let setup = match std::env::var("RESEED_SCENE").as_deref() {
+        Ok("all") => Task::batch([
+            app.update(Message::AllPackages(true)),
+            operation::scroll_to(LIST, scrollable::AbsoluteOffset { x: 0.0, y: 9000.0 }),
+        ]),
+        Ok("appimage") => app.update(Message::Filter(Some(Source::AppImage))),
+        Ok("search") => app.update(Message::Search("video".into())),
+        _ => Task::none(),
+    };
+    let shot = Task::perform(tokio::time::sleep(Duration::from_secs(1)), |()| ())
+        .then(|()| iced::window::latest())
+        .and_then(iced::window::screenshot)
+        .map(Message::DevShot);
+    Task::batch([setup, shot])
+}
+
+pub fn save(shot: &iced::window::Screenshot) -> Task<Message> {
+    let path = std::env::var("RESEED_SCREENSHOT").unwrap_or_default();
+    let size = shot.size;
+    match image::save_buffer(
+        &path,
+        &shot.rgba,
+        size.width,
+        size.height,
+        image::ColorType::Rgba8,
+    ) {
+        Ok(()) => println!("saved {path}"),
+        Err(e) => eprintln!("{path}: {e}"),
+    }
+    iced::exit()
+}

@@ -1,0 +1,18 @@
+[package]
+name = "reseed"
+description = "Back up the list of installed programs and reinstall them anywhere"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+reseed-core.workspace = true
+tokio.workspace = true
+iced.workspace = true
+image.workspace = true
+
+[features]
+# Dev tool: RESEED_SCREENSHOT=<file.png> saves a screenshot of the window and exits.
+screenshot = ["image/png"]

@@ -3271,7 +3271,7 @@ dependencies = [
 
 [[package]]
 name = "reseed"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "iced",
@@ -3284,7 +3284,7 @@ dependencies = [
 
 [[package]]
 name = "reseed-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "backhand",
  "chrono",

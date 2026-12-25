@@ -3,7 +3,7 @@
 User-facing changes per version. The section of a version becomes the text of its GitHub
 release, so write it for users.
 
-## Unreleased
+## 0.2.0 - 2026-12-25
 
 - **App menu**: restored AppImages get a menu entry with their own name and icon. You can turn
   this off in the settings, for example if another program already does it.

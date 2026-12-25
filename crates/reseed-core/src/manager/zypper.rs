@@ -11,19 +11,29 @@ const QUIET: [&str; 2] = ["--quiet", "--no-refresh"];
 pub async fn list() -> Result<Vec<Listed>, ScanError> {
     let [quiet, no_refresh] = QUIET;
     let args = [quiet, no_refresh, "packages", "--userinstalled"];
-    let (packages, summaries) = tokio::try_join!(
+    let (packages, details) = tokio::try_join!(
         output("zypper", &args, false),
-        output("rpm", &["-qa", "--qf", "%{NAME}\\t%{SUMMARY}\\n"], false),
+        output(
+            "rpm",
+            &["-qa", "--qf", "%{NAME}\\t%{URL}\\t%{SUMMARY}\\n"],
+            false
+        ),
     )?;
-    let summaries: HashMap<&str, &str> = summaries
+    let details: Details = details
         .lines()
-        .filter_map(|l| l.split_once('\t'))
+        .filter_map(|l| {
+            let (name, rest) = l.split_once('\t')?;
+            Some((name, rest.split_once('\t')?))
+        })
         .collect();
-    Ok(parse_list(&packages, &summaries))
+    Ok(parse_list(&packages, &details))
 }
 
+/// Web page and summary by package name.
+type Details<'a> = HashMap<&'a str, (&'a str, &'a str)>;
+
 /// "i+ | Repository | Name | Version | Arch"
-fn parse_list(text: &str, summaries: &HashMap<&str, &str>) -> Vec<Listed> {
+fn parse_list(text: &str, details: &Details) -> Vec<Listed> {
     // The same package can be listed once per repository and version.
     let mut seen = HashSet::new();
     text.lines()
@@ -31,13 +41,15 @@ fn parse_list(text: &str, summaries: &HashMap<&str, &str>) -> Vec<Listed> {
             let &[status, repo, name, full, arch] = cells(l).as_slice() else {
                 return None;
             };
+            let (url, summary) = details.get(name).copied().unwrap_or_default();
             (status.starts_with('i') && seen.insert((name, arch))).then(|| Listed {
                 name: name.into(),
                 arch: arch.into(),
                 version: version(full).into(),
                 // "@System" is installed, but in no repository.
                 repo: (!repo.starts_with('@')).then(|| repo.into()),
-                summary: summaries.get(name).copied().unwrap_or_default().into(),
+                summary: summary.into(),
+                url: url.into(),
             })
         })
         .collect()
@@ -118,11 +130,12 @@ mod tests {
              i+ | Oss        | bash | 5.3-1.1 | x86_64\n\
              i+ | Update     | bash | 5.3-1.1 | x86_64\n\
              i+ | @System    | mine | 1-1     | noarch\n",
-            &[("bash", "Shell")].into(),
+            &[("bash", ("https://b.org", "Shell"))].into(),
         );
         assert_eq!(list.len(), 2);
         assert_eq!(list[0].repo.as_deref(), Some("Oss"));
         assert_eq!(list[0].summary, "Shell");
+        assert_eq!(list[0].url, "https://b.org");
         assert_eq!(list[1].repo, None);
 
         let repos = parse_repos(

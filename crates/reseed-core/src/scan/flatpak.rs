@@ -1,11 +1,12 @@
 //! Flatpak apps, without the runtimes they depend on.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::{ScanError, blocking, output};
 use crate::icon::IconFinder;
 use crate::model::{Origin, Program};
+use crate::project;
 use crate::system;
 
 pub async fn scan() -> Result<Vec<Program>, ScanError> {
@@ -26,7 +27,48 @@ pub async fn scan() -> Result<Vec<Program>, ScanError> {
         ),
     );
     let (list, remotes) = (list?, parse_remotes(&remotes?));
-    blocking(move || parse(&list, &remotes, &icon_finder())).await
+    blocking(move || {
+        let mut programs = parse(&list, &remotes, &icon_finder());
+        for program in &mut programs {
+            program.homepage = homepage(&program.origin);
+        }
+        programs
+    })
+    .await
+}
+
+/// From the description that comes with the app.
+fn homepage(origin: &Origin) -> Option<String> {
+    let Origin::Flatpak {
+        app_id,
+        branch,
+        arch,
+        installation,
+        ..
+    } = origin
+    else {
+        return None;
+    };
+    let root = match installation.as_str() {
+        "user" => system::data_home()?.join("flatpak"),
+        "system" => "/var/lib/flatpak".into(),
+        // Can be anywhere.
+        _ => return None,
+    };
+    let share: PathBuf = [
+        root.as_path(),
+        Path::new("app"),
+        Path::new(app_id),
+        Path::new(arch),
+        Path::new(branch),
+        Path::new("active/files/share"),
+    ]
+    .iter()
+    .collect();
+    let folders = ["metainfo", "appdata", "app-info/xmls"].map(|f| share.join(f));
+    let components = project::read_folders(&folders);
+    let urls = project::choose(&components, &format!("{app_id}.desktop"))?;
+    project::best(urls, "")
 }
 
 /// (remote, installation) → URL
@@ -78,6 +120,7 @@ fn parse(list: &str, remotes: &Remotes, icons: &IconFinder) -> Vec<Program> {
                 version: version.to_string(),
                 is_app: true,
                 icon: icons.find(app_id),
+                homepage: None,
                 origin: Origin::Flatpak {
                     app_id: app_id.to_string(),
                     branch: branch.to_string(),

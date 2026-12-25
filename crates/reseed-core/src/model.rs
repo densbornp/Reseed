@@ -1,6 +1,9 @@
 //! What Reseed knows about an installed program.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
+
+use crate::project;
 
 /// Where programs come from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -25,6 +28,8 @@ pub struct Program {
     /// Has an entry in the application menu. Always true for Flatpaks and AppImages.
     pub is_app: bool,
     pub icon: Option<PathBuf>,
+    /// Web page of the project, if possible the one with its source code.
+    pub homepage: Option<String>,
     pub origin: Origin,
 }
 
@@ -87,6 +92,14 @@ impl Program {
         }
     }
 
+    /// Web page of the project. `links` are the download links the user entered.
+    pub fn homepage(&self, links: &BTreeMap<PathBuf, String>) -> Option<String> {
+        self.homepage.clone().or_else(|| match &self.origin {
+            Origin::AppImage { path, .. } => project::repository(links.get(path)?),
+            _ => None,
+        })
+    }
+
     /// Whether it is known where to get the program again.
     pub fn has_source(&self) -> bool {
         match &self.origin {
@@ -128,6 +141,7 @@ mod tests {
             version: String::new(),
             is_app: true,
             icon: None,
+            homepage: None,
             origin: Origin::Native {
                 package: "firefox".into(),
                 arch: "x86_64".into(),

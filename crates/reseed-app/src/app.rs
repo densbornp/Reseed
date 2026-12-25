@@ -1353,6 +1353,7 @@ mod tests {
                 version: String::new(),
                 is_app,
                 icon: None,
+                homepage: None,
                 origin,
             },
             icon: None,

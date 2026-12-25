@@ -3,6 +3,13 @@
 User-facing changes per version. The section of a version becomes the text of its GitHub
 release, so write it for users.
 
+## Unreleased
+
+- **Project pages**: a button next to each program opens the source code or website of its
+  project. The addresses come from the installed programs themselves, so nothing is looked up on
+  the internet. They are saved in the backup too, which helps with programs that have to be
+  installed by hand.
+
 ## 0.2.0 - 2026-12-25
 
 - **App menu**: restored AppImages get a menu entry with their own name and icon. You can turn

@@ -22,6 +22,8 @@ pub(crate) struct Listed {
     /// `None` if it came from a local file or an unknown place.
     pub repo: Option<String>,
     pub summary: String,
+    /// Web page of the project; empty if unknown.
+    pub url: String,
 }
 
 /// A package that can be installed.

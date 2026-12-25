@@ -8,22 +8,37 @@ use crate::desktop::{DesktopEntry, read_dir};
 use crate::icon::IconFinder;
 use crate::manager::{Listed, Owner};
 use crate::model::{Origin, Program};
+use crate::project::{self, Component};
 use crate::system::Manager;
 
 const MENU: &str = "/usr/share/applications";
+const DESCRIPTIONS: [&str; 2] = ["/usr/share/metainfo", "/usr/share/appdata"];
 
 pub async fn scan(manager: Manager) -> Result<Vec<Program>, ScanError> {
-    let (packages, entries) =
-        tokio::try_join!(manager.list(), blocking(|| read_dir(Path::new(MENU))))?;
+    let (packages, entries, components) = tokio::try_join!(
+        manager.list(),
+        blocking(|| read_dir(Path::new(MENU))),
+        blocking(|| project::read_folders(&DESCRIPTIONS.map(PathBuf::from))),
+    )?;
     let files: Vec<&str> = entries.iter().filter_map(|e| e.path.to_str()).collect();
     let owners = manager.owners(&files).await?;
-    blocking(move || build(packages, &entries, &owners, &IconFinder::system())).await
+    blocking(move || {
+        build(
+            packages,
+            &entries,
+            &owners,
+            &components,
+            &IconFinder::system(),
+        )
+    })
+    .await
 }
 
 fn build(
     packages: Vec<Listed>,
     entries: &[DesktopEntry],
     owners: &HashMap<PathBuf, Owner>,
+    components: &[Component],
     icons: &IconFinder,
 ) -> Vec<Program> {
     let mut menu: HashMap<&Owner, Vec<&DesktopEntry>> = HashMap::new();
@@ -32,18 +47,26 @@ fn build(
             menu.entry(owner).or_default().push(entry);
         }
     }
+    let components: HashMap<&str, &Component> = components
+        .iter()
+        .flat_map(|c| c.entries.iter().map(move |e| (e.as_str(), c)))
+        .collect();
     packages
         .into_iter()
         .map(|p| {
             let exact = menu.get(&(p.name.clone(), Some(p.arch.clone())));
             let entries = exact.or_else(|| menu.get(&(p.name.clone(), None)));
             let entry = entries.and_then(|e| main_entry(&p.name, e));
+            let file = entry.and_then(|e| e.path.file_name()?.to_str());
+            let component = file.and_then(|f| components.get(f));
+            let urls = component.map(|c| c.urls.as_slice()).unwrap_or_default();
             Program {
                 name: entry.map_or_else(|| p.name.clone(), |e| e.name.clone()),
                 summary: p.summary,
                 version: p.version,
                 is_app: entry.is_some(),
                 icon: entry.and_then(|e| icons.find(&e.icon)),
+                homepage: project::best(urls, &p.url),
                 origin: Origin::Native {
                     package: p.name,
                     arch: p.arch,
@@ -89,6 +112,7 @@ mod tests {
             version: "1".into(),
             repo: None,
             summary: String::new(),
+            url: "https://example.org".into(),
         };
         let entries = [
             entry("firefox-private", "Private"),
@@ -105,6 +129,10 @@ mod tests {
             owner(2, "htop", None),
         ]
         .into();
+        let components = [Component {
+            entries: vec!["org.mozilla.firefox.desktop".into()],
+            urls: vec![("vcs-browser".into(), "https://github.com/a/firefox".into())],
+        }];
         let list = build(
             vec![
                 package("firefox", "x86_64"),
@@ -114,8 +142,12 @@ mod tests {
             ],
             &entries,
             &owners,
+            &components,
             &IconFinder::new(vec![]),
         );
+        let homepage = |i: usize| list[i].homepage.as_deref();
+        assert_eq!(homepage(0), Some("https://github.com/a/firefox"));
+        assert_eq!(homepage(1), Some("https://example.org"));
         let short: Vec<_> = list.iter().map(|p| (p.name.as_str(), p.is_app)).collect();
         assert_eq!(
             short,

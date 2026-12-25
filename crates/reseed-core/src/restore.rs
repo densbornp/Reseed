@@ -375,7 +375,7 @@ fn action(entry: &Entry, packages: &Packages, flatpaks: &Flatpaks) -> Action {
 }
 
 /// Where the update information of an AppImage says the newest version is.
-fn update_source(info: &str) -> Option<AppImageSource> {
+pub(crate) fn update_source(info: &str) -> Option<AppImageSource> {
     let fields: Vec<&str> = info.split('|').collect();
     match fields.as_slice() {
         ["zsync", url] => {
@@ -630,6 +630,7 @@ mod tests {
             summary: String::new(),
             version: String::new(),
             app: true,
+            homepage: None,
             kind,
         }
     }

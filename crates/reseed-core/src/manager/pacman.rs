@@ -35,6 +35,7 @@ fn parse_info(text: &str) -> Vec<Listed> {
                 version: String::new(),
                 repo: None,
                 summary: String::new(),
+                url: String::new(),
             });
         }
         let Some(package) = list.last_mut() else {
@@ -43,6 +44,7 @@ fn parse_info(text: &str) -> Vec<Listed> {
         match key.trim() {
             "Version" => package.version = version(value).into(),
             "Description" => package.summary = value.into(),
+            "URL" => package.url = value.into(),
             "Architecture" => package.arch = value.into(),
             _ => {}
         }
@@ -131,13 +133,14 @@ mod tests {
     fn reads_package_information() {
         let list = parse_info(
             "Name            : htop\nVersion         : 3.5.3-1\n\
-             Description     : Viewer: interactive\nArchitecture    : x86_64\n\
+             Description     : Viewer: interactive\nURL             : https://htop.dev/\nArchitecture    : x86_64\n\
              Optional Deps   : lsof: show files\n                  strace: attach\n\n\
              Name            : base\nVersion         : 1:3-3\nArchitecture    : any\n",
         );
         assert_eq!(list.len(), 2);
         assert_eq!(list[0].summary, "Viewer: interactive");
         assert_eq!(list[0].version, "3.5.3");
+        assert_eq!(list[0].url, "https://htop.dev/");
         assert_eq!((&*list[1].name, &*list[1].arch), ("base", "any"));
     }
 

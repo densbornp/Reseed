@@ -90,6 +90,7 @@ mod tests {
             summary: String::new(),
             version: String::new(),
             app: true,
+            homepage: None,
             kind,
         }
     }
@@ -111,6 +112,7 @@ mod tests {
             version: String::new(),
             is_app: true,
             icon: None,
+            homepage: None,
             origin,
         };
         let flatpak = program(

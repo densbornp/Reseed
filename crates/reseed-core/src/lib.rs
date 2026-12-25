@@ -10,6 +10,7 @@ pub mod install;
 pub mod manager;
 mod menu;
 pub mod model;
+pub mod project;
 pub mod restore;
 pub mod scan;
 pub mod system;

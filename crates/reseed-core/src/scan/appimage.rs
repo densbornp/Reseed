@@ -10,6 +10,7 @@ use crate::desktop::{DesktopEntry, read_dir};
 use crate::icon::IconFinder;
 use crate::model::{Origin, Program};
 use crate::system;
+use crate::{menu as content, project};
 
 /// The usual folders, below the home folder.
 pub const FOLDERS: [&str; 6] = [
@@ -80,6 +81,13 @@ fn scan_in(
                     .unwrap_or(file_version),
                 is_app: true,
                 icon: entry.and_then(|e| icons.find(&e.icon)),
+                homepage: project::best(
+                    &content::urls(&path),
+                    &update_info
+                        .as_deref()
+                        .and_then(project::from_update_info)
+                        .unwrap_or_default(),
+                ),
                 origin: Origin::AppImage {
                     path,
                     size,

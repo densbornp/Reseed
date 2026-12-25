@@ -6,8 +6,7 @@ use std::path::PathBuf;
 use super::{Found, Listed, Owner, debian_arch, regex, version};
 use crate::scan::{ScanError, output};
 
-const STATUS: &str =
-    "${db:Status-Abbrev}\\t${Package}\\t${Architecture}\\t${Version}\\t${binary:Summary}\\n";
+const STATUS: &str = "${db:Status-Abbrev}\\t${Package}\\t${Architecture}\\t${Version}\\t${Homepage}\\t${binary:Summary}\\n";
 
 pub async fn list() -> Result<Vec<Listed>, ScanError> {
     let (manual, installed) = tokio::try_join!(
@@ -29,10 +28,11 @@ pub async fn list() -> Result<Vec<Listed>, ScanError> {
 fn parse_status(text: &str) -> Vec<Listed> {
     text.lines()
         .filter_map(|l| {
-            let mut fields = l.splitn(5, '\t');
+            let mut fields = l.splitn(6, '\t');
             // The second letter is the state; "rc" means that only settings are left.
             let status = fields.next()?;
-            let (name, arch, full, summary) = (
+            let (name, arch, full, url, summary) = (
+                fields.next()?,
                 fields.next()?,
                 fields.next()?,
                 fields.next()?,
@@ -44,6 +44,7 @@ fn parse_status(text: &str) -> Vec<Listed> {
                 version: version(full).into(),
                 repo: None,
                 summary: summary.into(),
+                url: url.into(),
             })
         })
         .collect()
@@ -234,10 +235,10 @@ libc6:i386:
     fn lists_only_what_was_asked_for() {
         let native = debian_arch(std::env::consts::ARCH);
         let status = format!(
-            "ii \thtop\t{native}\t3.4.1-5\tprocess viewer\n\
-             ii \tlibc6\t{native}\t2.41-1\tC library\n\
-             ii \tlocal\tall\t1:1-1\tMine\n\
-             rc \tremoved\tall\t1\tGone\n"
+            "ii \thtop\t{native}\t3.4.1-5\thttps://htop.dev/\tprocess viewer\n\
+             ii \tlibc6\t{native}\t2.41-1\t\tC library\n\
+             ii \tlocal\tall\t1:1-1\t\tMine\n\
+             rc \tremoved\tall\t1\t\tGone\n"
         );
         let installed = parse_status(&status);
         let manual = ["htop", "local", "removed"];
@@ -247,6 +248,8 @@ libc6:i386:
             .map(|p| (p.name.as_str(), p.version.as_str(), p.repo.is_some()))
             .collect();
         assert_eq!(short, [("htop", "3.4.1", true), ("local", "1", false)]);
+        assert_eq!(list[0].url, "https://htop.dev/");
+        assert_eq!(list[0].summary, "process viewer");
     }
 
     #[test]

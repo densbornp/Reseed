@@ -14,6 +14,7 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::model::{Origin, Program, Source, matches};
+use crate::project;
 use crate::system::{Manager, System};
 
 const FORMAT: &str = "reseed-backup";
@@ -50,6 +51,9 @@ pub struct Entry {
     pub version: String,
     #[serde(default)]
     pub app: bool,
+    /// Web page of the project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub homepage: Option<String>,
     #[serde(flatten)]
     pub kind: Kind,
 }
@@ -97,6 +101,19 @@ impl Entry {
             Kind::Flatpak { app_id, .. } => app_id,
             Kind::AppImage { file_name, .. } => file_name,
         }
+    }
+
+    /// Web page of the project. Older backups lack it, but some of them name a download page.
+    pub fn homepage(&self) -> Option<String> {
+        self.homepage.clone().or_else(|| match &self.kind {
+            Kind::AppImage {
+                update_info, link, ..
+            } => {
+                let update = update_info.as_deref().and_then(project::from_update_info);
+                update.or_else(|| project::repository(link.as_deref()?))
+            }
+            _ => None,
+        })
     }
 
     pub fn matches(&self, query: &str) -> bool {
@@ -304,6 +321,7 @@ fn collect(
             summary: program.summary.clone(),
             version: program.version.clone(),
             app: program.is_app,
+            homepage: program.homepage(&request.links),
             kind,
         });
     }
@@ -449,6 +467,7 @@ fn check(entry: &Entry, in_archive: impl Fn(&str) -> bool) -> Result<(), &'stati
     let ensure = |ok: bool, what| if ok { Ok(()) } else { Err(what) };
 
     ensure(!entry.name.contains(char::is_control), "name")?;
+    ensure(entry.homepage.as_deref().is_none_or(is_link), "homepage")?;
     match &entry.kind {
         Kind::Native { package, arch, .. } => {
             ensure(word(package), "package name")?;
@@ -526,6 +545,7 @@ mod tests {
             version: "1.0".into(),
             is_app: true,
             icon: None,
+            homepage: (name == "GIMP").then(|| "https://gimp.org".into()),
             origin,
         }
     }
@@ -588,6 +608,11 @@ mod tests {
         assert_eq!(backup.system.name, "Test Linux");
         assert_eq!(backup.programs.len(), 4);
         assert_eq!(backup.programs[1].technical_name(), "org.gimp.GIMP");
+        assert_eq!(
+            backup.programs[1].homepage().as_deref(),
+            Some("https://gimp.org")
+        );
+        assert_eq!(backup.programs[2].homepage(), None);
         let Kind::AppImage {
             sha256,
             link,
@@ -684,6 +709,10 @@ mod tests {
         let ok = |p: &str| parse(&list(1, p), |f| f == "appimages/a" || f == "../a").is_ok();
         assert!(ok(&native("gtk+3.0")));
         assert!(!ok(&native("--installroot=/x")));
+        let page = |p: &str| native("a").replacen('{', &format!(r#"{{"homepage":"{p}","#), 1);
+        assert!(ok(&page("https://a.org")));
+        assert!(!ok(&page("file:///etc/passwd")));
+        assert!(!ok(&page("--help")));
         assert!(!ok(&native("a b")));
         assert!(!ok(&native("*")));
         assert!(!ok(&native("@core")));

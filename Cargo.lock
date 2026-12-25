@@ -3288,7 +3288,9 @@ version = "0.2.0"
 dependencies = [
  "backhand",
  "chrono",
+ "flate2",
  "reqwest",
+ "roxmltree 0.21.3",
  "serde",
  "serde_json",
  "sha2",

@@ -149,6 +149,7 @@ impl App {
                 Source::Flatpak => "Flatpak",
                 Source::AppImage => "AppImage",
             },
+            homepage: entry.homepage(),
         };
         let mut label = badge(status, style::status(tone));
         if self.replacement(i).is_some() && self.replaceable(i) {

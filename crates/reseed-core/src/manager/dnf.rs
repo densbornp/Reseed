@@ -11,7 +11,7 @@ pub fn is_version_4() -> bool {
 }
 
 pub async fn list() -> Result<Vec<Listed>, ScanError> {
-    let format = "%{name}\\t%{evr}\\t%{arch}\\t%{from_repo}\\t%{summary}\\n";
+    let format = "%{name}\\t%{evr}\\t%{arch}\\t%{from_repo}\\t%{url}\\t%{summary}\\n";
     let args = ["-q", "repoquery", "--userinstalled", "--qf", format];
     Ok(parse_list(&output("dnf", &args, false).await?))
 }
@@ -20,9 +20,10 @@ fn parse_list(text: &str) -> Vec<Listed> {
     // Keyed by name and architecture: several kernels count as one package.
     let mut packages = BTreeMap::new();
     for line in text.lines() {
-        let mut fields = line.splitn(5, '\t');
+        let mut fields = line.splitn(6, '\t');
         let mut next = || fields.next().map(str::trim).unwrap_or_default();
-        let (name, evr, arch, repo, summary) = (next(), next(), next(), next(), next());
+        let (name, evr, arch) = (next(), next(), next());
+        let (repo, url, summary) = (next(), next(), next());
         if name.is_empty() || arch.is_empty() {
             continue;
         }
@@ -34,6 +35,7 @@ fn parse_list(text: &str) -> Vec<Listed> {
             version: version(evr).into(),
             repo: (!unknown).then(|| repo.into()),
             summary: summary.into(),
+            url: url.into(),
         };
         packages.insert((name, arch), package);
     }
@@ -79,16 +81,18 @@ mod tests {
     #[test]
     fn reads_the_package_list() {
         let list = parse_list(
-            "firefox\t0:140.0-1.fc45\tx86_64\tupdates\tMozilla Firefox\n\
+            "firefox\t0:140.0-1.fc45\tx86_64\tupdates\thttps://a.org\tMozilla Firefox\n\
              \n\
-             kernel\t7.3.9-300.fc45\tx86_64\tupdates\tThe Linux kernel\n\
-             kernel\t7.3.10-300.fc45\tx86_64\tupdates\tThe Linux kernel\n\
-             heroic\t2.1-1\tx86_64\t@commandline\tGames\n\
-             bisq\t1.9-1\tx86_64\t<unknown>\t\n",
+             kernel\t7.3.9-300.fc45\tx86_64\tupdates\t\tThe Linux kernel\n\
+             kernel\t7.3.10-300.fc45\tx86_64\tupdates\t\tThe Linux kernel\n\
+             heroic\t2.1-1\tx86_64\t@commandline\t\tGames\n\
+             bisq\t1.9-1\tx86_64\t<unknown>\t\t\n",
         );
         let by_name = |n: &str| list.iter().find(|p| p.name == n).unwrap();
         assert_eq!(list.len(), 4);
         assert_eq!(by_name("firefox").repo.as_deref(), Some("updates"));
+        assert_eq!(by_name("firefox").url, "https://a.org");
+        assert_eq!(by_name("firefox").summary, "Mozilla Firefox");
         assert_eq!(by_name("kernel").version, "7.3.10");
         assert_eq!(by_name("heroic").repo, None);
         assert_eq!(by_name("bisq").repo, None);

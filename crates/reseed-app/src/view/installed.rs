@@ -112,6 +112,7 @@ impl App {
                 Source::Flatpak => "Flatpak",
                 Source::AppImage => "AppImage",
             },
+            homepage: p.homepage(&self.config.appimage_links),
         };
         let leading = tick(self.is_selected(p), Some(toggle.clone()));
         button(info_row(Some(leading), info, None))

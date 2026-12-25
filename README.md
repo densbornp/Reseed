@@ -52,6 +52,12 @@ The finished program is `target/release/reseed`.
 **Apps** shows programs that have a menu entry. **All packages** adds command line tools,
 libraries, fonts and everything else.
 
+The button in a row opens the web page of the project: its source code on GitHub, GitLab or
+another code host if known, otherwise its website. Point at it to see the address. Reseed takes
+it from the package or the app's own description and asks nobody on the internet. Few AppImages
+contain one. The addresses are also saved in the backup, so you can look up programs that can't
+be installed automatically.
+
 Reseed never runs as root and never starts the AppImages it finds.
 
 ## New versions

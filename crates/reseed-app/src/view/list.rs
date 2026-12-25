@@ -2,13 +2,14 @@
 //! screen have to be built.
 
 use iced::widget::{
-    Space, center, column, container, image, responsive, row, scrollable, svg, text,
+    Space, button, center, column, container, image, responsive, row, scrollable, svg, text,
+    tooltip,
 };
 use iced::{Alignment, Element, Length, Padding};
 use reseed_core::model::Source;
 
 use crate::app::{LIST, Message};
-use crate::icons::AppIcon;
+use crate::icons::{AppIcon, Icon, icon};
 use crate::style::{self, BOLD};
 
 const ROW: f32 = 58.0;
@@ -24,6 +25,8 @@ pub struct Info<'a> {
     pub origin: String,
     pub source: Source,
     pub source_label: &'a str,
+    /// Web page of the project.
+    pub homepage: Option<String>,
 }
 
 /// `build` creates the row at a position; `empty` is shown if there are none.
@@ -119,6 +122,7 @@ pub fn info_row<'a>(
             )
             .width(172),
         )
+        .push(container(info.homepage.map(link)).width(24))
         .push(
             container(badge(info.source_label, style::badge(info.source)))
                 .width(76)
@@ -129,6 +133,26 @@ pub fn info_row<'a>(
         .padding(Padding::from([0, 16]))
         .center_y(Length::Fill)
         .into()
+}
+
+/// Opens a web page. The address is shown first, because it can come from a backup that
+/// somebody else made.
+fn link<'a>(url: String) -> Element<'a, Message> {
+    let address = text(url.clone())
+        .size(12)
+        .wrapping(text::Wrapping::WordOrGlyph);
+    tooltip(
+        button(icon(Icon::Link, 15.0, style::muted))
+            .padding(4)
+            .style(style::nav(false))
+            .on_press(Message::Browse(url)),
+        container(address)
+            .padding([7, 10])
+            .max_width(420)
+            .style(style::dialog),
+        tooltip::Position::Left,
+    )
+    .into()
 }
 
 pub fn badge<'a>(

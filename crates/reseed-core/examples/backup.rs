@@ -7,7 +7,7 @@ use std::time::Instant;
 use reseed_core::backup::{Progress, Request, load, save};
 use reseed_core::compare::Installed;
 use reseed_core::model::Source;
-use reseed_core::scan::{installed_packages, scan};
+use reseed_core::scan::{ScanError, installed_packages, scan};
 use reseed_core::system::System;
 
 #[tokio::main]
@@ -17,7 +17,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let system = System::detect();
     let mut programs = Vec::new();
     for source in Source::ALL {
-        programs.extend(scan(source, &system, Vec::new()).await?);
+        match scan(source, &system, Vec::new()).await {
+            Ok(found) => programs.extend(found),
+            Err(ScanError::NotInstalled) => {}
+            Err(e) => return Err(e.into()),
+        }
     }
     programs.retain(|p| p.is_app);
     let packages = installed_packages(&system).await?;

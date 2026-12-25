@@ -28,7 +28,13 @@ async fn main() {
                 );
                 if list {
                     for p in &programs {
-                        println!("  {} | {} | {:?}", p.name, p.version, p.origin);
+                        println!(
+                            "  {} | {} | {:?} | {}",
+                            p.name,
+                            p.version,
+                            p.origin,
+                            p.homepage.as_deref().unwrap_or("no link")
+                        );
                     }
                 }
             }

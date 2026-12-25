@@ -10,6 +10,7 @@ use backhand::{FilesystemReader, InnerNode, SquashfsFileReader};
 
 use crate::backup::replace_file;
 use crate::desktop::{read_dir, split_command};
+use crate::project;
 use crate::scan::appimage::{content_offset, is_appimage};
 
 /// What an AppImage says about itself.
@@ -19,6 +20,15 @@ struct Content {
     entry: Vec<(String, String)>,
     /// Image and file extension.
     icon: Option<(Vec<u8>, &'static str)>,
+    /// Web addresses of the project with their type.
+    urls: Vec<(String, String)>,
+}
+
+/// Web addresses an AppImage contains, with their type. Never starts it.
+pub(crate) fn urls(appimage: &Path) -> Vec<(String, String)> {
+    // Any file in the download folder gets here. A damaged one must not stop the scan.
+    let read = std::panic::catch_unwind(|| read(appimage));
+    read.ok().flatten().unwrap_or_default().urls
 }
 
 /// Returns false if the menu has an entry for this AppImage already. `data` is the folder
@@ -204,7 +214,24 @@ fn read(appimage: &Path) -> Option<Content> {
         let extension = image_type(&image)?;
         Some((image, extension))
     });
-    Some(Content { entry, icon })
+
+    let mut descriptions: Vec<&Path> = files.keys().copied().collect();
+    descriptions.retain(|p| {
+        let folder = p.parent().unwrap_or(p);
+        let known = ["/usr/share/metainfo", "/usr/share/appdata"];
+        known.iter().any(|k| folder == Path::new(k)) && p.extension() == Some("xml".as_ref())
+    });
+    descriptions.sort();
+    let components: Vec<project::Component> = descriptions
+        .iter()
+        .take(20)
+        .filter_map(|p| get(p, project::MAX))
+        .flat_map(|xml| project::parse(&String::from_utf8_lossy(&xml)))
+        .collect();
+    let file = entries.first().and_then(|p| p.file_name()?.to_str());
+    let urls = project::choose(&components, file.unwrap_or_default());
+    let urls = urls.unwrap_or_default().to_vec();
+    Some(Content { entry, icon, urls })
 }
 
 /// Follows links inside the AppImage.
@@ -293,6 +320,12 @@ mod tests {
         content
             .push_file(&b"\x89PNG\r\n\x1a\n123"[..], "/icon", mode)
             .unwrap();
+        let folder = "/usr/share/metainfo";
+        content.push_dir_all(folder, mode).unwrap();
+        let xml = "<component><id>tube</id><url type='homepage'>https://t.org</url></component>";
+        content
+            .push_file(xml.as_bytes(), format!("{folder}/t.xml"), mode)
+            .unwrap();
         content.write_with_offset(&mut file, 64).unwrap();
     }
 
@@ -302,6 +335,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("Free Tube-1.2.AppImage");
         appimage(&path);
+        assert_eq!(urls(&path), [("homepage".into(), "https://t.org".into())]);
         assert_eq!(add(&path, "Other", &dir), Ok(true));
         assert_eq!(add(&path, "Other", &dir), Ok(false));
 

@@ -5,7 +5,6 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use minisign_verify::{PublicKey, Signature};
 use serde::Deserialize;
 
 use crate::install::{Event, NewFile, STOPPED, Stop, client, command, download, web_error};
@@ -16,9 +15,6 @@ use crate::system::{self, Manager, System};
 pub const PROJECT: &str = env!("CARGO_PKG_REPOSITORY");
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const PROGRAM: &str = "/usr/bin/reseed";
-/// Updates have to be signed with the secret key that belongs to this one. It is not on
-/// GitHub, so that nobody who gets access to the project there can publish updates.
-const KEY: &str = include_str!("../../../packaging/reseed.pub");
 
 /// A newer version.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -126,21 +122,8 @@ pub async fn install(
     stop: &Stop,
     report: &(dyn Fn(f32) + Sync),
 ) -> Result<(), String> {
-    let base = format!("{PROJECT}/releases/download/v{version}");
-    install_from(&base, KEY, version, kind, stop, report).await
-}
-
-async fn install_from(
-    base: &str,
-    key: &str,
-    version: &str,
-    kind: &Kind,
-    stop: &Stop,
-    report: &(dyn Fn(f32) + Sync),
-) -> Result<(), String> {
-    // Contains the version and is part of what is signed, so an old release can't be passed
-    // off as a new one.
     let name = file_name(kind, version);
+    let base = format!("{PROJECT}/releases/download/v{version}");
     let folder = match kind {
         Kind::AppImage(path) => path.parent().map(Path::to_path_buf),
         Kind::Package(_) => system::cache_home().map(|c| c.join("reseed")),
@@ -158,7 +141,7 @@ async fn install_from(
         }
     };
     let get = async {
-        let expected = checksum(base, key, &name).await?;
+        let expected = checksum(&format!("{base}/SHA256SUMS.txt"), &name).await?;
         download(&format!("{base}/{name}"), &mut file, is_appimage, &progress).await?;
         Ok::<String, String>(expected)
     };
@@ -205,36 +188,14 @@ fn package_command(manager: Manager) -> Option<&'static str> {
     }
 }
 
-/// Reads the checksum of a file from the signed list in the release.
-async fn checksum(base: &str, key: &str, name: &str) -> Result<String, String> {
-    let list = text(&format!("{base}/SHA256SUMS.txt")).await?;
-    let list = list.ok_or("The release has no checksums.")?;
-    // minisign's name for signatures with this type of key.
-    let signature = text(&format!("{base}/SHA256SUMS.txt.minisig2")).await?;
-    let signature = signature.ok_or("This release is not signed, so it was not installed.")?;
-    if !is_signed(&list, &signature, key) {
-        return Err("The signature of this release is wrong, so it was not installed.".into());
-    }
-    find_checksum(&list, name).ok_or_else(|| "The release has no checksum for this file.".into())
-}
-
-/// `None` if the file does not exist.
-async fn text(url: &str) -> Result<Option<String>, String> {
+/// Reads the checksum of a file from the list in the release.
+async fn checksum(url: &str, name: &str) -> Result<String, String> {
     let response = client(url)?.get(url).send().await;
-    let response = response.map_err(|e| web_error(&e))?;
-    if response.status() == reqwest::StatusCode::NOT_FOUND {
-        return Ok(None);
-    }
-    let response = response.error_for_status().map_err(|e| web_error(&e))?;
-    response.text().await.map(Some).map_err(|e| web_error(&e))
-}
-
-fn is_signed(text: &str, signature: &str, key: &str) -> bool {
-    let check = || {
-        let signature = Signature::decode(signature)?;
-        PublicKey::decode(key)?.verify(text.as_bytes(), &signature, false)
-    };
-    check().is_ok()
+    let list = response
+        .and_then(reqwest::Response::error_for_status)
+        .map_err(|e| web_error(&e))?;
+    let list = list.text().await.map_err(|e| web_error(&e))?;
+    find_checksum(&list, name).ok_or_else(|| "The release has no checksum for this file.".into())
 }
 
 /// Lines like "<checksum>  <name>".
@@ -295,141 +256,6 @@ mod tests {
         assert_eq!(find_checksum(&list, "a.deb"), Some("ab".repeat(32)));
         assert_eq!(find_checksum(&list, "b.deb"), None);
         assert_eq!(find_checksum(&list, "c.deb"), None);
-    }
-
-    // Made with a key that was only used for this.
-    const TEST_KEY: &str = include_str!("testdata/test.pub");
-    const LIST: &str = include_str!("testdata/SHA256SUMS.txt");
-    const SIGNATURE: &str = include_str!("testdata/SHA256SUMS.txt.minisig2");
-
-    #[test]
-    fn accepts_only_its_own_signature() {
-        assert!(PublicKey::decode(KEY).is_ok());
-        assert!(is_signed(LIST, SIGNATURE, TEST_KEY));
-        // Somebody else's key.
-        assert!(!is_signed(LIST, SIGNATURE, KEY));
-        assert!(!is_signed(
-            &LIST.replacen("ab", "cd", 1),
-            SIGNATURE,
-            TEST_KEY
-        ));
-        assert!(!is_signed(&format!("{LIST}\n"), SIGNATURE, TEST_KEY));
-        assert!(!is_signed(LIST, "", TEST_KEY));
-        // The comment is signed too.
-        let comment = SIGNATURE.replace("trusted comment: test", "trusted comment: x");
-        assert!(!is_signed(LIST, &comment, TEST_KEY));
-    }
-
-    /// Serves files until the process ends and returns the address.
-    fn server(files: Vec<(&'static str, Vec<u8>)>) -> String {
-        use std::io::{BufRead, BufReader, Write};
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = format!("http://{}", listener.local_addr().unwrap());
-        std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                let mut stream = stream.unwrap();
-                let lines = BufReader::new(&stream).lines().map_while(Result::ok);
-                let request: Vec<String> = lines.take_while(|l| !l.is_empty()).collect();
-                let path = request[0]
-                    .split(' ')
-                    .nth(1)
-                    .unwrap()
-                    .trim_start_matches('/');
-                let file = files.iter().find(|(name, _)| *name == path);
-                let (status, body) = match file {
-                    Some((_, body)) => ("200 OK", body.as_slice()),
-                    None => ("404 Not Found", &[][..]),
-                };
-                let length = body.len();
-                let head = format!(
-                    "HTTP/1.1 {status}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n"
-                );
-                stream.write_all(head.as_bytes()).unwrap();
-                stream.write_all(body).unwrap();
-            }
-        });
-        address
-    }
-
-    #[tokio::test]
-    async fn installs_only_signed_releases() {
-        let dir = std::env::temp_dir().join(format!("reseed-signed-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("Reseed.AppImage");
-        let mut new = b"\x7fELF\x02\x01\x01\0AI\x02".to_vec();
-        new.resize(64, 0);
-        new.extend(b"new version");
-        let mut forged = new.clone();
-        forged.extend(b" with malware");
-        let forged_list = {
-            use sha2::{Digest, Sha256};
-            let sum: String = Sha256::digest(&forged)
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect();
-            format!("{sum}  Reseed-9.0.0-x86_64.AppImage\n")
-        };
-        let app = "Reseed-9.0.0-x86_64.AppImage";
-        let (sums, sig) = ("SHA256SUMS.txt", "SHA256SUMS.txt.minisig2");
-        let (list, signature) = (LIST.as_bytes().to_vec(), SIGNATURE.as_bytes().to_vec());
-
-        let not_signed = vec![(app, new.clone()), (sums, list.clone())];
-        let other_list = vec![
-            (app, forged.clone()),
-            (sums, forged_list.into_bytes()),
-            (sig, signature.clone()),
-        ];
-        let other_file = vec![
-            (app, forged),
-            (sums, list.clone()),
-            (sig, signature.clone()),
-        ];
-        let good = vec![(app, new.clone()), (sums, list), (sig, signature)];
-        let old_as_new = good.clone();
-        let cases = [
-            (not_signed, TEST_KEY, "9.0.0", Err("not signed")),
-            (
-                other_list,
-                TEST_KEY,
-                "9.0.0",
-                Err("signature of this release is wrong"),
-            ),
-            (
-                good.clone(),
-                KEY,
-                "9.0.0",
-                Err("signature of this release is wrong"),
-            ),
-            (other_file, TEST_KEY, "9.0.0", Err("damaged")),
-            (
-                old_as_new,
-                TEST_KEY,
-                "9.0.1",
-                Err("no checksum for this file"),
-            ),
-            (good, TEST_KEY, "9.0.0", Ok(())),
-        ];
-        for (files, key, version, expected) in cases {
-            std::fs::write(&path, "old version").unwrap();
-            let kind = Kind::AppImage(path.clone());
-            let base = server(files);
-            let result = install_from(&base, key, version, &kind, &Stop::default(), &|_| {}).await;
-            let content = std::fs::read(&path).unwrap();
-            match expected {
-                Ok(()) => {
-                    assert_eq!(result, Ok(()));
-                    assert_eq!(content, new);
-                }
-                Err(text) => {
-                    let error = result.unwrap_err();
-                    assert!(error.contains(text), "{error}");
-                    assert_eq!(content, b"old version");
-                }
-            }
-            // Nothing is left over.
-            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
-        }
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

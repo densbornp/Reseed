@@ -26,8 +26,6 @@ flate2 = "1"
 # Reads the file system inside AppImages. Everything is linked statically.
 backhand = { version = "0.25", default-features = false, features = ["gzip", "xz", "xz-static", "zstd"] }
 # HTTPS with rustls, so no OpenSSL is needed.
-# Checks the signature of updates. By the author of minisign, without dependencies.
-minisign-verify = "0.3.2"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "system-proxy"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "time", "sync", "io-util"] }
 iced = { version = "0.14", features = ["tokio", "svg", "image-without-codecs", "advanced"] }

@@ -26,28 +26,10 @@ another owner or name, change it in `scripts/package-linux.sh`, `Cargo.toml`,
    git push origin v0.1.0
    ```
 5. The **Release** workflow builds the packages and creates a **draft** release with
-   `SHA256SUMS.txt`. Download it and test the packages.
-6. Sign the checksums, check the signature and add it to the draft. **Installed copies refuse a
-   release without it.**
-   ```bash
-   mkdir reseed-1.1.0 && cd reseed-1.1.0
-   gh release download v1.1.0 -R densbornp/Reseed
-   sha256sum --check SHA256SUMS.txt
-   minisign -S -s ~/.minisign/reseed.key -m SHA256SUMS.txt
-   minisign -V -p <repository>/packaging/reseed.pub -m SHA256SUMS.txt
-   gh release upload v1.1.0 SHA256SUMS.txt.minisig2 -R densbornp/Reseed
-   ```
-7. Publish the draft.
-
-## The signing key
-
-`packaging/reseed.pub` is the public key and is built into Reseed. The secret key must never get
-into the repository or to GitHub. Keep a backup of it and its password offline: without them,
-installed copies can't be updated any more. To change the key, publish a version that contains
-the new public key but is still signed with the old one.
+   `SHA256SUMS.txt`. Review it on GitHub and publish it.
 
 Installed copies update themselves from the published release. `crates/reseed-core/src/update.rs`
-expects the current file names, `SHA256SUMS.txt`, `SHA256SUMS.txt.minisig2` and tags like `v1.2.3`, so don't change them.
+expects the current file names, `SHA256SUMS.txt` and tags like `v1.2.3`, so don't change them.
 
 "Run workflow" on the Release workflow only builds the packages, to test changes to them.
 

@@ -11,7 +11,7 @@ use iced::widget::{operation, scrollable};
 use iced::{Subscription, Task, Theme, theme::Mode};
 use reseed_core::backup::{self, Backup, BackupError, Entry, Progress, Request};
 use reseed_core::compare::{Installed, same_kind};
-use reseed_core::config::Config;
+use reseed_core::config::{Config, ThemeChoice};
 use reseed_core::install::{self, Event, Stop};
 use reseed_core::manager::Found;
 use reseed_core::model::{Origin, Program, Source};
@@ -44,6 +44,7 @@ pub enum ScanState {
 pub enum Page {
     Installed,
     Restore,
+    Settings,
 }
 
 /// Which entries of an opened backup are shown.
@@ -182,6 +183,15 @@ pub enum Message {
     /// Plans the entries that are still missing again.
     Retry,
     CloseNotice,
+    Theme(ThemeChoice),
+    AddFolder,
+    FolderAdded(Option<PathBuf>),
+    RemoveFolder(usize),
+    ChooseRestoreFolder,
+    /// `None` goes back to the usual folder.
+    RestoreFolder(Option<PathBuf>),
+    /// The folder dialog was closed without a choice.
+    Nothing,
     Escape,
     Scanned {
         run: u32,
@@ -231,7 +241,9 @@ pub struct App {
     pub show: Show,
     /// Indexes of the backup entries the list shows.
     pub visible_entries: Vec<usize>,
-    config: Config,
+    pub config: Config,
+    /// Off in tests, which must not touch the settings of the user.
+    persist: bool,
     quitting: bool,
     /// What the list shows: scan and item index, sorted by name.
     pub visible: Vec<(usize, usize)>,
@@ -240,10 +252,10 @@ pub struct App {
 
 impl App {
     pub fn new() -> (Self, Task<Message>) {
-        Self::with_config(Config::load())
+        Self::with_config(Config::load(), true)
     }
 
-    fn with_config(config: Config) -> (Self, Task<Message>) {
+    fn with_config(config: Config, persist: bool) -> (Self, Task<Message>) {
         let mut app = Self {
             system: System::detect(),
             scans: [const { ScanState::Running }; 3],
@@ -266,6 +278,7 @@ impl App {
             show: Show::Missing,
             visible_entries: Vec::new(),
             config,
+            persist,
             quitting: false,
             visible: Vec::new(),
             mode: Mode::None,
@@ -281,7 +294,11 @@ impl App {
     }
 
     pub fn theme(&self) -> Theme {
-        style::theme(self.mode)
+        style::theme(match self.config.theme {
+            ThemeChoice::System => self.mode,
+            ThemeChoice::Light => Mode::Light,
+            ThemeChoice::Dark => Mode::Dark,
+        })
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
@@ -581,6 +598,44 @@ impl App {
                 Task::none()
             }
             // Too easy to press by accident to stop an installation.
+            Message::Theme(theme) => {
+                self.config.theme = theme;
+                self.save_config();
+                Task::none()
+            }
+            Message::AddFolder => {
+                Task::perform(choose_folder("Look for AppImages in"), Message::FolderAdded)
+            }
+            Message::FolderAdded(folder) => {
+                let folders = &mut self.config.appimage_folders;
+                match folder.filter(|f| !folders.contains(f)) {
+                    Some(folder) => {
+                        folders.push(folder);
+                        self.save_config();
+                        self.rescan()
+                    }
+                    None => Task::none(),
+                }
+            }
+            Message::RemoveFolder(i) => {
+                if i < self.config.appimage_folders.len() {
+                    self.config.appimage_folders.remove(i);
+                    self.save_config();
+                    return self.rescan();
+                }
+                Task::none()
+            }
+            Message::ChooseRestoreFolder => {
+                Task::perform(choose_folder("Put restored AppImages in"), |folder| {
+                    folder.map_or(Message::Nothing, |f| Message::RestoreFolder(Some(f)))
+                })
+            }
+            Message::RestoreFolder(folder) => {
+                self.config.restore_folder = folder;
+                self.save_config();
+                self.rescan()
+            }
+            Message::Nothing => Task::none(),
             Message::Escape if self.installing() => Task::none(),
             Message::Escape if self.dialog.is_some() => self.update(Message::CloseDialog),
             Message::Rescan if self.scanning() => Task::none(),
@@ -622,6 +677,19 @@ impl App {
         }
     }
 
+    /// The file is tiny, so this doesn't need a thread of its own.
+    fn save_config(&mut self) {
+        if !self.persist {
+            return;
+        }
+        if let Err(e) = self.config.save() {
+            self.notice = Some(Notice {
+                ok: false,
+                text: format!("The settings could not be saved: {e}"),
+            });
+        }
+    }
+
     fn rescan(&mut self) -> Task<Message> {
         self.run += 1;
         self.scans = [const { ScanState::Running }; 3];
@@ -634,13 +702,14 @@ impl App {
         // Each source reports on its own, so fast ones show up immediately.
         let run = self.run;
         let scans = Task::batch(Source::ALL.map(|source| {
-            Task::perform(load(source, self.system.clone()), move |result| {
-                Message::Scanned {
+            Task::perform(
+                load(source, self.system.clone(), self.config.extra_folders()),
+                move |result| Message::Scanned {
                     run,
                     source,
                     result,
-                }
-            })
+                },
+            )
         }));
         let system = self.system.clone();
         let packages = Task::perform(
@@ -759,7 +828,7 @@ impl App {
             .iter()
             .filter_map(|i| Some((self.entry(*i)?.0.name.as_str(), self.action(*i)?)))
             .collect();
-        let steps = restore::plan(&list, &restore::appimage_folder(), self.system.manager);
+        let steps = restore::plan(&list, &self.config.restore_folder(), self.system.manager);
         if !steps.is_empty() {
             self.dialog = Some(Dialog::Review { steps, chosen });
         }
@@ -879,14 +948,11 @@ impl App {
         self.dialog = Some(Dialog::Saving(progress.clone()));
         self.notice = None;
 
-        let config = self.config.clone();
+        // Only a convenience for next time, so a failure must not stop the backup.
+        self.save_config();
         let count = request.programs.len();
         let target = path.clone();
         let work = move || {
-            // Only a convenience for next time, so it must not stop the backup.
-            if let Err(e) = config.save() {
-                eprintln!("could not save the settings: {e}");
-            }
             let target = with_extension(target, request.include_files)?;
             backup::save(&target, &request, &progress)?;
             Ok(target)
@@ -1160,6 +1226,11 @@ async fn choose_target(include_files: bool) -> Option<PathBuf> {
     Some(file.path().to_path_buf())
 }
 
+async fn choose_folder(title: &str) -> Option<PathBuf> {
+    let dialog = rfd::AsyncFileDialog::new().set_title(title);
+    Some(dialog.pick_folder().await?.path().to_path_buf())
+}
+
 async fn choose_backup() -> Option<PathBuf> {
     let file = rfd::AsyncFileDialog::new()
         .set_title("Open backup")
@@ -1169,8 +1240,12 @@ async fn choose_backup() -> Option<PathBuf> {
     Some(file.path().to_path_buf())
 }
 
-async fn load(source: Source, system: System) -> Result<Vec<Item>, ScanError> {
-    let programs = scan(source, &system).await?;
+async fn load(
+    source: Source,
+    system: System,
+    folders: Vec<PathBuf>,
+) -> Result<Vec<Item>, ScanError> {
+    let programs = scan(source, &system, folders).await?;
     tokio::task::spawn_blocking(move || {
         programs
             .into_iter()
@@ -1243,7 +1318,7 @@ mod tests {
     }
 
     fn app() -> App {
-        let (mut app, _) = App::with_config(Config::default());
+        let (mut app, _) = App::with_config(Config::default(), false);
         let run = app.run;
         for (source, items) in [
             (
@@ -1452,6 +1527,27 @@ mod tests {
             result: Ok(["gvim.x86_64".to_string()].into()),
         });
         assert_eq!(app.entry(1).unwrap().1, Some(true));
+    }
+
+    #[test]
+    fn settings_apply_immediately() {
+        let mut app = app();
+        let _ = app.update(Message::Theme(ThemeChoice::Dark));
+        assert!(app.theme().extended_palette().is_dark);
+        let _ = app.update(Message::SystemTheme(Mode::Light));
+        assert!(app.theme().extended_palette().is_dark);
+
+        let _ = app.update(Message::FolderAdded(None));
+        assert!(!app.scanning());
+        let _ = app.update(Message::FolderAdded(Some("/games".into())));
+        let _ = app.update(Message::FolderAdded(Some("/games".into())));
+        assert!(app.scanning());
+        let _ = app.update(Message::RestoreFolder(Some("/apps".into())));
+        let folders: Vec<PathBuf> = vec!["/games".into(), "/apps".into()];
+        assert_eq!(app.config.extra_folders(), folders);
+        let _ = app.update(Message::RemoveFolder(0));
+        let _ = app.update(Message::RemoveFolder(5));
+        assert!(app.config.appimage_folders.is_empty());
     }
 
     #[test]

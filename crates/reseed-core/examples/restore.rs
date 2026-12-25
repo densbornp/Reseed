@@ -6,9 +6,10 @@ use std::path::Path;
 
 use reseed_core::backup::load;
 use reseed_core::compare::{Installed, same_kind};
+use reseed_core::config::Config;
 use reseed_core::install::{Stop, run};
 use reseed_core::model::Source;
-use reseed_core::restore::{Action, appimage_folder, check, plan};
+use reseed_core::restore::{Action, check, plan};
 use reseed_core::scan::{installed_packages, scan};
 use reseed_core::system::System;
 
@@ -21,7 +22,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let missing = async || {
         let mut programs = Vec::new();
         for source in [Source::Flatpak, Source::AppImage] {
-            programs.extend(scan(source, &system).await.unwrap_or_default());
+            programs.extend(scan(source, &system, Vec::new()).await.unwrap_or_default());
         }
         let here = Installed::new(&installed_packages(&system).await?, &programs);
         let same = same_kind(&backup.system, &system);
@@ -39,7 +40,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             action => chosen.push((name, action)),
         }
     }
-    let steps = plan(&chosen, &appimage_folder(), system.manager);
+    let steps = plan(&chosen, &Config::default().restore_folder(), system.manager);
     for step in &steps {
         println!("{}: {}", step.title, step.describe());
     }

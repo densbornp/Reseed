@@ -6,6 +6,7 @@ mod install;
 mod installed;
 mod list;
 mod restore;
+mod settings;
 
 use iced::widget::{
     Column, button, column, container, opaque, row, space, stack, text, text_input,
@@ -23,6 +24,7 @@ impl App {
         let page = match self.page {
             Page::Installed => self.installed_page(),
             Page::Restore => self.restore_page(),
+            Page::Settings => self.settings_page(),
         };
         let window = row![self.sidebar(), page];
         match &self.dialog {
@@ -57,7 +59,7 @@ impl App {
         .spacing(3);
 
         let mut bar = column![container(logo).padding(Padding::from([0, 8])), pages].spacing(22);
-        if self.page == Page::Installed || self.opened.is_some() {
+        if self.page == Page::Installed || (self.page == Page::Restore && self.opened.is_some()) {
             let mut sources = column![
                 container(text("Sources").size(12).font(BOLD).style(style::muted_text))
                     .padding(Padding::from([3, 10])),
@@ -71,10 +73,12 @@ impl App {
         }
 
         container(
-            bar.push(space::vertical()).push(
-                container(text(&self.system.name).size(12).style(style::muted_text))
-                    .padding(Padding::from([0, 8])),
-            ),
+            bar.push(space::vertical())
+                .push(page(Icon::Settings, "Settings", Page::Settings))
+                .push(
+                    container(text(&self.system.name).size(12).style(style::muted_text))
+                        .padding(Padding::from([0, 8])),
+                ),
         )
         .padding([20, 12])
         .width(230)
@@ -93,6 +97,8 @@ impl App {
         };
         let count = match (self.page, source) {
             (Page::Restore, _) => self.count_entries(source).to_string(),
+            // Not shown on this page.
+            (Page::Settings, _) => String::new(),
             (Page::Installed, None) => {
                 let counts = Source::ALL.iter().filter_map(|s| self.count(*s));
                 counts.sum::<usize>().to_string()

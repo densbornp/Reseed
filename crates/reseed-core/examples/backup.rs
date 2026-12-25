@@ -17,7 +17,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let system = System::detect();
     let mut programs = Vec::new();
     for source in Source::ALL {
-        programs.extend(scan(source, &system).await?);
+        programs.extend(scan(source, &system, Vec::new()).await?);
     }
     programs.retain(|p| p.is_app);
     let packages = installed_packages(&system).await?;

@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#3fbf7f"/>
+      <stop offset="1" stop-color="#12663d"/>
+    </linearGradient>
+    <linearGradient id="shine" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.18"/>
+      <stop offset="0.5" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <rect x="64" y="64" width="896" height="896" rx="200" fill="url(#bg)"/>
+  <rect x="64" y="64" width="896" height="896" rx="200" fill="url(#shine)"/>
+  <!-- a seedling, same motif as the in-app logo -->
+  <g transform="translate(182 172) scale(27.500)" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M12 20.500v-9" fill="none" stroke="#ffffff" stroke-width="1.700"/>
+    <path d="M12 12.500C12 7.500 15 4.200 20.500 3.800c0 5.500-3 8.700-8.500 8.700z" fill="#ffffff"/>
+    <path d="M12 16.500c0-3.800-2.700-6.200-7.800-6.700 0 4.500 2.700 6.700 7.800 6.700z" fill="#ffffff" fill-opacity="0.800"/>
+    <path d="M6.500 20.700h11" fill="none" stroke="#ffffff" stroke-width="1.700"/>
+  </g>
+</svg>

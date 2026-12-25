@@ -18,6 +18,7 @@ fn main() -> iced::Result {
             // See `Message::Quit`.
             exit_on_close_request: false,
             min_size: Some(iced::Size::new(820.0, 480.0)),
+            icon: window_icon(),
             platform_specific: iced::window::settings::PlatformSpecific {
                 application_id: APP_ID.into(),
                 ..Default::default()
@@ -25,4 +26,20 @@ fn main() -> iced::Result {
             ..Default::default()
         })
         .run()
+}
+
+/// For X11. Wayland takes the icon from the .desktop file.
+fn window_icon() -> Option<iced::window::Icon> {
+    let png = include_bytes!("../../../assets/icons/png/128.png");
+    let icon = image::load_from_memory(png).ok()?.into_rgba8();
+    let (width, height) = icon.dimensions();
+    iced::window::icon::from_rgba(icon.into_raw(), width, height).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn window_icon_decodes() {
+        assert!(super::window_icon().is_some());
+    }
 }

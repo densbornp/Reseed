@@ -8,6 +8,8 @@ edition = "2024"
 rust-version = "1.92"
 license = "MIT"
 authors = ["Philip Densborn"]
+repository = "https://github.com/densbornp/Reseed"
+homepage = "https://github.com/densbornp/Reseed"
 
 [workspace.dependencies]
 reseed-core = { path = "crates/reseed-core" }

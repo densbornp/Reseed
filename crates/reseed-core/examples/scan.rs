@@ -17,7 +17,7 @@ async fn main() {
     }
     for source in Source::ALL {
         let start = Instant::now();
-        match scan(source, &system).await {
+        match scan(source, &system, Vec::new()).await {
             Ok(programs) => {
                 let apps = programs.iter().filter(|p| p.is_app).count();
                 let icons = programs.iter().filter(|p| p.icon.is_some()).count();

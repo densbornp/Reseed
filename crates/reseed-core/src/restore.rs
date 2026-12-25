@@ -8,7 +8,7 @@ use crate::backup::{Backup, Entry, Kind};
 use crate::compare::same_kind;
 use crate::manager::{Found, debian_arch, is_generic};
 use crate::scan::{ScanError, output};
-use crate::system::{self, Manager, System};
+use crate::system::{Manager, System};
 
 /// How a missing program can be installed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -467,18 +467,6 @@ fn quote(word: &str) -> String {
         word.to_string()
     } else {
         format!("'{}'", word.replace('\'', r"'\''"))
-    }
-}
-
-/// Folder that restored AppImages go to.
-pub fn appimage_folder() -> PathBuf {
-    let home = system::home().unwrap_or_else(|| "/".into());
-    let applications = home.join("Applications");
-    let appimages = home.join("AppImages");
-    if !appimages.is_dir() && applications.is_dir() {
-        applications
-    } else {
-        appimages
     }
 }
 

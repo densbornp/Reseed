@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Reseed
+GenericName=Program Backup
+Comment=Back up the list of installed programs and reinstall them anywhere
+Exec=reseed
+Icon=com.burningstack.Reseed
+Terminal=false
+Categories=System;PackageManager;
+Keywords=backup;restore;packages;flatpak;appimage;install;migrate;
+StartupWMClass=com.burningstack.Reseed

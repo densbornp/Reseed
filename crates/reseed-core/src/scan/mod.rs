@@ -1,10 +1,11 @@
 //! Lists installed programs, one module per source.
 
-pub(crate) mod appimage;
+pub mod appimage;
 mod flatpak;
 mod native;
 
 use std::collections::HashSet;
+use std::path::PathBuf;
 use std::process::Stdio;
 
 use tokio::process::Command;
@@ -23,14 +24,19 @@ pub enum ScanError {
     Failed(String),
 }
 
-pub async fn scan(source: Source, system: &System) -> Result<Vec<Program>, ScanError> {
+/// `folders`: where else to look for AppImages.
+pub async fn scan(
+    source: Source,
+    system: &System,
+    folders: Vec<PathBuf>,
+) -> Result<Vec<Program>, ScanError> {
     let mut programs = match source {
         Source::Native => match system.manager {
             Some(manager) => native::scan(manager).await,
             None => Err(ScanError::Unsupported),
         },
         Source::Flatpak => flatpak::scan().await,
-        Source::AppImage => blocking(appimage::scan).await,
+        Source::AppImage => blocking(|| appimage::scan(folders)).await,
     }?;
     sort(&mut programs);
     Ok(programs)

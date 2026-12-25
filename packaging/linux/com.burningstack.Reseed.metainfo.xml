@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.burningstack.Reseed</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Reseed</name>
+  <summary>Back up your installed programs and reinstall them anywhere</summary>
+  <description>
+    <p>
+      Reseed saves which programs are installed on your system to one file. Open it on the
+      same or another system to see what is missing, and install it again.
+    </p>
+    <ul>
+      <li>System packages (dnf, apt, pacman, zypper), Flatpaks and AppImages</li>
+      <li>Shows the exact commands before anything is installed</li>
+      <li>Finds packages of the same name on other distributions, and helps with the rest</li>
+      <li>Can include the AppImage files in the backup</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">com.burningstack.Reseed.desktop</launchable>
+  <url type="homepage">https://github.com/densbornp/Reseed</url>
+  <url type="bugtracker">https://github.com/densbornp/Reseed/issues</url>
+  <developer id="com.burningstack">
+    <name>Philip Densborn</name>
+  </developer>
+  <content_rating type="oars-1.1"/>
+  <provides>
+    <binary>reseed</binary>
+  </provides>
+  <releases>
+    <release version="0.1.0" date="2026-12-25"/>
+  </releases>
+</component>

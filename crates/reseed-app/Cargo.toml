@@ -6,6 +6,9 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
 
 [dependencies]
 reseed-core.workspace = true
@@ -20,4 +23,68 @@ serde_json.workspace = true
 
 [features]
 # Dev tool: RESEED_SCREENSHOT=<file.png> saves a screenshot of the window and exits.
-screenshot = ["image/png"]
+screenshot = []
+
+# ---- Packages (see docs/RELEASING.md) ------------------------------------------------
+# Only glibc is linked; Wayland/X11, xkbcommon and GPU libraries are loaded at runtime
+# and present on any desktop, so they are recommended rather than required.
+
+[package.metadata.deb]
+name = "reseed"
+maintainer = "Philip Densborn"
+copyright = "Philip Densborn"
+license-file = ["../../LICENSE", "0"]
+section = "admin"
+priority = "optional"
+depends = "libc6, libxkbcommon0"
+recommends = "pkexec | policykit-1, libwayland-client0, libxkbcommon-x11-0, libx11-6, libxcursor1, libxi6, libxrandr2, libvulkan1 | libegl1"
+suggests = "flatpak"
+extended-description = "Saves which system packages, Flatpaks and AppImages are installed to one file, and installs what is missing on the same or another system."
+assets = [
+    ["target/release/reseed", "usr/bin/", "755"],
+    ["../../README.md", "usr/share/doc/reseed/README.md", "644"],
+    ["../../packaging/linux/com.burningstack.Reseed.desktop", "usr/share/applications/com.burningstack.Reseed.desktop", "644"],
+    ["../../packaging/linux/com.burningstack.Reseed.metainfo.xml", "usr/share/metainfo/com.burningstack.Reseed.metainfo.xml", "644"],
+    ["../../assets/icons/reseed.svg", "usr/share/icons/hicolor/scalable/apps/com.burningstack.Reseed.svg", "644"],
+    ["../../assets/icons/png/16.png", "usr/share/icons/hicolor/16x16/apps/com.burningstack.Reseed.png", "644"],
+    ["../../assets/icons/png/24.png", "usr/share/icons/hicolor/24x24/apps/com.burningstack.Reseed.png", "644"],
+    ["../../assets/icons/png/32.png", "usr/share/icons/hicolor/32x32/apps/com.burningstack.Reseed.png", "644"],
+    ["../../assets/icons/png/48.png", "usr/share/icons/hicolor/48x48/apps/com.burningstack.Reseed.png", "644"],
+    ["../../assets/icons/png/64.png", "usr/share/icons/hicolor/64x64/apps/com.burningstack.Reseed.png", "644"],
+    ["../../assets/icons/png/128.png", "usr/share/icons/hicolor/128x128/apps/com.burningstack.Reseed.png", "644"],
+    ["../../assets/icons/png/256.png", "usr/share/icons/hicolor/256x256/apps/com.burningstack.Reseed.png", "644"],
+    ["../../assets/icons/png/512.png", "usr/share/icons/hicolor/512x512/apps/com.burningstack.Reseed.png", "644"],
+]
+
+[package.metadata.generate-rpm]
+name = "reseed"
+summary = "Back up your installed programs and reinstall them anywhere"
+url = "https://github.com/densbornp/Reseed"
+assets = [
+    { source = "target/release/reseed", dest = "/usr/bin/reseed", mode = "755" },
+    { source = "../../LICENSE", dest = "/usr/share/licenses/reseed/LICENSE", mode = "644", doc = true },
+    { source = "../../README.md", dest = "/usr/share/doc/reseed/README.md", mode = "644", doc = true },
+    { source = "../../packaging/linux/com.burningstack.Reseed.desktop", dest = "/usr/share/applications/com.burningstack.Reseed.desktop", mode = "644" },
+    { source = "../../packaging/linux/com.burningstack.Reseed.metainfo.xml", dest = "/usr/share/metainfo/com.burningstack.Reseed.metainfo.xml", mode = "644" },
+    { source = "../../assets/icons/reseed.svg", dest = "/usr/share/icons/hicolor/scalable/apps/com.burningstack.Reseed.svg", mode = "644" },
+    { source = "../../assets/icons/png/16.png", dest = "/usr/share/icons/hicolor/16x16/apps/com.burningstack.Reseed.png", mode = "644" },
+    { source = "../../assets/icons/png/24.png", dest = "/usr/share/icons/hicolor/24x24/apps/com.burningstack.Reseed.png", mode = "644" },
+    { source = "../../assets/icons/png/32.png", dest = "/usr/share/icons/hicolor/32x32/apps/com.burningstack.Reseed.png", mode = "644" },
+    { source = "../../assets/icons/png/48.png", dest = "/usr/share/icons/hicolor/48x48/apps/com.burningstack.Reseed.png", mode = "644" },
+    { source = "../../assets/icons/png/64.png", dest = "/usr/share/icons/hicolor/64x64/apps/com.burningstack.Reseed.png", mode = "644" },
+    { source = "../../assets/icons/png/128.png", dest = "/usr/share/icons/hicolor/128x128/apps/com.burningstack.Reseed.png", mode = "644" },
+    { source = "../../assets/icons/png/256.png", dest = "/usr/share/icons/hicolor/256x256/apps/com.burningstack.Reseed.png", mode = "644" },
+    { source = "../../assets/icons/png/512.png", dest = "/usr/share/icons/hicolor/512x512/apps/com.burningstack.Reseed.png", mode = "644" },
+]
+
+# File names instead of package names, because openSUSE names its packages differently.
+[package.metadata.generate-rpm.recommends]
+"/usr/bin/pkexec" = "*"
+"libxkbcommon.so.0()(64bit)" = "*"
+"libxkbcommon-x11.so.0()(64bit)" = "*"
+"libwayland-client.so.0()(64bit)" = "*"
+"libX11.so.6()(64bit)" = "*"
+"libXcursor.so.1()(64bit)" = "*"
+"libXi.so.6()(64bit)" = "*"
+"libXrandr.so.2()(64bit)" = "*"
+"libvulkan.so.1()(64bit)" = "*"

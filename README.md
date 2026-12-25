@@ -4,29 +4,34 @@ Back up the list of programs installed on your Linux system and reinstall them o
 same or another system. Native desktop app written in Rust with
 [iced](https://github.com/iced-rs/iced).
 
-## Status
+## Install
 
-Early development. Reseed can back up your programs and restore them, also on another
-distribution. There are no finished packages to download yet.
+Download a package from the [releases](https://github.com/densbornp/Reseed/releases)
+(x86_64):
 
-- [x] 1. List programs: dnf packages, Flatpaks and AppImages
-- [x] 2. Export and import backups
-- [x] 3. Restore on Fedora
-- [x] 4. apt, pacman and zypper, and restoring across distributions
-- [ ] 5. Packages and releases
+| System | File | Install |
+| --- | --- | --- |
+| Debian 12, Ubuntu 22.04 or newer | `.deb` | `sudo apt install ./reseed_*_amd64.deb` |
+| Fedora | `.rpm` | `sudo dnf install ./reseed-*.x86_64.rpm` |
+| openSUSE | `.rpm` | `sudo zypper install --allow-unsigned-rpm ./reseed-*.x86_64.rpm` |
+| Arch and all others | `.AppImage` | `chmod +x Reseed-*.AppImage`, then start it |
+| | `.tar.gz` | Unpack it and start `reseed` |
+
+The packages are not signed. `SHA256SUMS.txt` in the release has their checksums:
+`sha256sum --check --ignore-missing SHA256SUMS.txt`.
 
 ## Distributions
 
 | Family | Package manager | Tested with |
 | --- | --- | --- |
 | Fedora, RHEL and relatives | dnf 4 and 5 | Fedora 45, AlmaLinux 9 |
-| Debian, Ubuntu and relatives | apt | Debian 13 |
+| Debian, Ubuntu and relatives | apt | Debian 13, Ubuntu 22.04 |
 | Arch and relatives | pacman | Arch Linux |
 | openSUSE | zypper | Tumbleweed |
 
 Flatpaks and AppImages work on all others too.
 
-## Build and run
+## Build from source
 
 You need Rust 1.92 or newer.
 
@@ -42,7 +47,7 @@ The finished program is `target/release/reseed`.
 | --- | --- |
 | System packages | What you or the installer asked for, without automatic dependencies. |
 | Flatpak | Apps from user and system installations, without runtimes |
-| AppImage | Files in `~/AppImages`, `~/Applications`, `~/.local/bin`, `~/bin`, `~/Desktop`, `~/Downloads` and `/opt`, and AppImages started by your own menu entries |
+| AppImage | Files in `~/AppImages`, `~/Applications`, `~/.local/bin`, `~/bin`, `~/Desktop`, `~/Downloads` and `/opt`, and AppImages started by your own menu entries. More folders: **Settings** |
 
 **Apps** shows programs that have a menu entry. **All packages** adds command line tools,
 libraries, fonts and everything else.
@@ -68,7 +73,7 @@ commands and downloads, and only starts after you confirm.
 | --- | --- |
 | System packages | One installation with your package manager through `pkexec`, which asks for your password |
 | Flatpak | From the same remote, for you or the whole system as before. Flathub is set up if it is missing. |
-| AppImage | From the backup, its update information or your link, into `~/AppImages` (or `~/Applications` if only that exists) |
+| AppImage | From the backup, its update information or your link, into `~/AppImages` (or `~/Applications` if only that exists), or the folder in **Settings** |
 
 - On another distribution, system packages with the same name are found by themselves. For all
   others, click the row to search for a replacement.
@@ -109,6 +114,8 @@ Save a screenshot of the window (more options in `crates/reseed-app/src/dev.rs`)
 ```bash
 RESEED_SCREENSHOT=shot.png cargo run --release --features screenshot
 ```
+
+How to make a release: [docs/RELEASING.md](docs/RELEASING.md)
 
 ## License
 

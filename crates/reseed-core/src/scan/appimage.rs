@@ -11,22 +11,23 @@ use crate::icon::IconFinder;
 use crate::model::{Origin, Program};
 use crate::system;
 
-pub fn scan() -> Vec<Program> {
+/// The usual folders, below the home folder.
+pub const FOLDERS: [&str; 6] = [
+    "AppImages",
+    "Applications",
+    ".local/bin",
+    "bin",
+    "Desktop",
+    "Downloads",
+];
+
+pub fn scan(extra: Vec<PathBuf>) -> Vec<Program> {
     let home = system::home();
     let folders = home
         .iter()
-        .flat_map(|h| {
-            [
-                "AppImages",
-                "Applications",
-                ".local/bin",
-                "bin",
-                "Desktop",
-                "Downloads",
-            ]
-            .map(|d| h.join(d))
-        })
-        .chain(["/opt".into()]);
+        .flat_map(|h| FOLDERS.map(|d| h.join(d)))
+        .chain(["/opt".into()])
+        .chain(extra);
     let menu = system::data_home()
         .map(|d| read_dir(&d.join("applications")))
         .unwrap_or_default();

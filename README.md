@@ -98,13 +98,14 @@ Reseed never runs as root and never starts the AppImages it finds.
 Reseed asks GitHub at startup whether there is a new version. It sends nothing about you or
 your system. You can turn this off in **Settings**.
 
-**Get version …** installs the new version after you confirm:
+**Get version …** shows what has changed since your version and installs the new one after you
+confirm:
 
 | Installed as | Updated by |
 | --- | --- |
 | `.deb`, `.rpm` | Downloading the package and installing it with your package manager, which asks for your password |
 | `.AppImage` | Replacing the file. It keeps its name. |
-| `.tar.gz` or built from source | Not possible; the button opens the web page of the release |
+| `.tar.gz` or built from source | Not possible; Reseed opens the web page of the release |
 
 Downloads are checked with the `SHA256SUMS.txt` of the release. The packages have no signature,
 so this protects against damaged downloads, but not if somebody takes over the GitHub project.

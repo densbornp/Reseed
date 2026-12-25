@@ -3,6 +3,11 @@
 User-facing changes per version. The section of a version becomes the text of its GitHub
 release, so write it for users.
 
+## Unreleased
+
+- **What's new**: when there is a new version of Reseed, the window shows its changes, including
+  those of versions you skipped. Before, there was only a link to GitHub.
+
 ## 1.1.0 - 2026-12-25
 
 - **Shell setup**: the new page "Shell" installs zsh, Oh My Zsh with a fixed selection of plugins

@@ -113,6 +113,16 @@ pub fn scene(app: &mut App) -> Task<Message> {
                     kind: Some(reseed_core::update::Kind::Package(
                         reseed_core::system::Manager::Dnf,
                     )),
+                    // The real changelog, without its introduction.
+                    notes: include_str!("../../../CHANGELOG.md")
+                        .split("\n## ")
+                        .skip(1)
+                        .filter_map(|part| part.split_once('\n'))
+                        .map(|(title, text)| reseed_core::update::Notes {
+                            version: title.split(' ').next().unwrap_or_default().into(),
+                            text: text.trim().into(),
+                        })
+                        .collect(),
                 },
             ))));
             let _ = app.update(Message::Page(crate::app::Page::Settings));

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use iced::futures::channel::mpsc;
 use iced::keyboard::{self, Key, key::Named};
-use iced::widget::{operation, scrollable};
+use iced::widget::{markdown, operation, scrollable};
 use iced::{Subscription, Task, Theme, theme::Mode};
 use reseed_core::backup::{self, Backup, BackupError, Entry, Progress, Request};
 use reseed_core::compare::{Installed, same_kind};
@@ -84,6 +84,8 @@ pub enum Dialog {
 
 pub struct Updating {
     pub update: Update,
+    /// Changes by version, ready to draw.
+    pub notes: Vec<(String, markdown::Content)>,
     pub state: UpdateState,
 }
 
@@ -228,7 +230,7 @@ pub enum Message {
     MenuEntries(bool),
     UpdateCheck(bool),
     UpdateChecked(Result<Option<Update>, String>),
-    /// Offers to install the new version, or shows its web page if that is not possible.
+    /// Shows what is new and offers to install it.
     GetUpdate,
     InstallUpdate,
     UpdateProgress(f32),
@@ -247,6 +249,8 @@ pub enum Message {
     ShellReview,
     /// Opens a web page in the browser.
     Browse(String),
+    /// The same for a link in the description of a new version.
+    NotesLink(String),
     Browsed(String, bool),
     /// The folder dialog was closed without a choice.
     Nothing,
@@ -766,10 +770,10 @@ impl App {
                 let Some(update) = self.update.clone().filter(|_| self.dialog.is_none()) else {
                     return Task::none();
                 };
-                if update.kind.is_none() {
-                    return self.update(Message::Browse(update::page(&update.version)));
-                }
+                let notes = update.notes.iter().filter(|n| !n.text.is_empty());
+                let notes = notes.map(|n| (n.version.clone(), markdown::Content::parse(&n.text)));
                 self.dialog = Some(Dialog::Update(Updating {
+                    notes: notes.collect(),
                     update,
                     state: UpdateState::Ready,
                 }));
@@ -863,7 +867,9 @@ impl App {
                 }
                 Task::none()
             }
-            Message::Browse(url) => {
+            // The text comes from the internet.
+            Message::NotesLink(url) if !backup::is_link(&url) => Task::none(),
+            Message::NotesLink(url) | Message::Browse(url) => {
                 let open = url.clone();
                 Task::perform(browse(open), move |ok| Message::Browsed(url.clone(), ok))
             }
@@ -1952,6 +1958,16 @@ mod tests {
         Update {
             version: "9.0.0".into(),
             kind,
+            notes: vec![
+                update::Notes {
+                    version: "9.0.0".into(),
+                    text: "- **Fast**: see [this](https://example.org)".into(),
+                },
+                update::Notes {
+                    version: "8.0.0".into(),
+                    text: String::new(),
+                },
+            ],
         }
     }
 
@@ -1967,10 +1983,13 @@ mod tests {
             _ => "closed".into(),
         };
         let mut app = app();
-        // Has to be installed by hand.
+        // Has to be installed by hand, but shows what is new.
         app.update = Some(new_version(None));
         let _ = app.update(Message::GetUpdate);
-        assert_eq!(state(&app), "closed");
+        let _ = app.update(Message::InstallUpdate);
+        assert_eq!(state(&app), "ready");
+        assert!(matches!(&app.dialog, Some(Dialog::Update(u)) if u.notes.len() == 1));
+        let _ = app.update(Message::CloseDialog);
 
         app.update = Some(new_version(Some(update::Kind::AppImage("/a".into()))));
         let _ = app.update(Message::GetUpdate);

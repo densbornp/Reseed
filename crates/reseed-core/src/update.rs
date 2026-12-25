@@ -22,6 +22,26 @@ pub struct Update {
     pub version: String,
     /// `None` if it has to be installed by hand.
     pub kind: Option<Kind>,
+    /// Changes of all versions since this one, newest first.
+    pub notes: Vec<Notes>,
+}
+
+/// What is new in a version.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notes {
+    pub version: String,
+    /// Markdown.
+    pub text: String,
+}
+
+#[derive(Deserialize)]
+struct Release {
+    tag_name: String,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
+    body: Option<String>,
 }
 
 /// How this copy of Reseed was installed.
@@ -33,23 +53,37 @@ pub enum Kind {
 
 /// The newest version, if it is newer than this one.
 pub async fn newer(system: &System) -> Result<Option<Update>, String> {
-    #[derive(Deserialize)]
-    struct Release {
-        tag_name: String,
-    }
     let repository = PROJECT.trim_start_matches("https://github.com/");
-    let url = format!("https://api.github.com/repos/{repository}/releases/latest");
+    let url = format!("https://api.github.com/repos/{repository}/releases?per_page=30");
     let response = client(&url)?.get(url).send().await;
-    let release = response
+    let releases = response
         .and_then(reqwest::Response::error_for_status)
         .map_err(|e| web_error(&e))?;
-    let release: Release = release.json().await.map_err(|e| web_error(&e))?;
-    Ok(
-        newer_than(VERSION, &release.tag_name).map(|version| Update {
-            version,
-            kind: kind(system),
-        }),
-    )
+    let releases: Vec<Release> = releases.json().await.map_err(|e| web_error(&e))?;
+    let notes = notes(VERSION, releases);
+    Ok(notes.first().map(|newest| Update {
+        version: newest.version.clone(),
+        kind: kind(system),
+        notes: notes.clone(),
+    }))
+}
+
+/// Published versions that are newer than `current`, newest first.
+fn notes(current: &str, releases: Vec<Release>) -> Vec<Notes> {
+    /// Far more than any real text, so a mistake can't slow down the window.
+    const MAX: usize = 20_000;
+    let published = releases.into_iter().filter(|r| !r.draft && !r.prerelease);
+    let mut notes: Vec<Notes> = published
+        .filter_map(|release| {
+            let text = release.body.unwrap_or_default();
+            Some(Notes {
+                version: newer_than(current, &release.tag_name)?,
+                text: text.trim().chars().take(MAX).collect(),
+            })
+        })
+        .collect();
+    notes.sort_by_key(|n| std::cmp::Reverse(parse(&n.version)));
+    notes
 }
 
 /// Web page of a version.
@@ -246,6 +280,26 @@ mod tests {
         assert_eq!(
             page("0.3.0"),
             "https://github.com/densbornp/Reseed/releases/tag/v0.3.0"
+        );
+    }
+
+    #[test]
+    fn collects_the_changes_since_this_version() {
+        let releases = r#"[
+            {"tag_name":"v2.0.0","draft":true,"body":"not published"},
+            {"tag_name":"v1.10.0","body":" - new\r\n","html_url":"x"},
+            {"tag_name":"v1.11.0","prerelease":true,"body":"a test"},
+            {"tag_name":"v1.9.0","body":null},
+            {"tag_name":"v1.2.0","body":"this one"},
+            {"tag_name":"v1.1.0","body":"older"}]"#;
+        let releases: Vec<Release> = serde_json::from_str(releases).unwrap();
+        let note = |version: &str, text: &str| Notes {
+            version: version.into(),
+            text: text.into(),
+        };
+        assert_eq!(
+            notes("1.2.0", releases),
+            [note("1.10.0", "- new"), note("1.9.0", "")]
         );
     }
 

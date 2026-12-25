@@ -40,9 +40,10 @@ impl App {
             Dialog::Review { steps, .. } => self.review_steps(steps),
             Dialog::Installing(install) => self.installation(install),
             Dialog::Find(find) => self.find_replacement(find),
+            Dialog::Update(updating) => updating.view(),
         };
         let width = match dialog {
-            Dialog::Options { .. } | Dialog::Saving(_) | Dialog::Find(_) => 560,
+            Dialog::Options { .. } | Dialog::Saving(_) | Dialog::Find(_) | Dialog::Update(_) => 560,
             Dialog::Review { .. } | Dialog::Installing(_) => 720,
         };
         container(content)

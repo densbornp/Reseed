@@ -6,7 +6,7 @@ use iced::widget::{Column, button, checkbox, column, container, row, scrollable,
 use iced::{Alignment, Element, Length};
 use reseed_core::config::ThemeChoice;
 use reseed_core::scan::appimage::FOLDERS;
-use reseed_core::update::{self, PROJECT};
+use reseed_core::update::PROJECT;
 
 use super::dialog::hint;
 use super::{page_frame, primary, secondary, segments, title};
@@ -69,12 +69,12 @@ impl App {
         .spacing(12);
 
         let version = match &self.update {
-            Some(new) => format!("Reseed {VERSION}. Version {new} is available."),
+            Some(new) => format!("Reseed {VERSION}. Version {} is available.", new.version),
             None => format!("Reseed {VERSION}, open source under the MIT license"),
         };
         let get = self.update.as_ref().map(|new| {
-            let page = Message::Browse(update::page(new));
-            primary(format!("Get version {new}"), Some(page))
+            let label = format!("Get version {}", new.version);
+            primary(label, Some(Message::GetUpdate))
         });
         let about = column![
             hint(version),

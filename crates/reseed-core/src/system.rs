@@ -106,6 +106,14 @@ pub fn config_home() -> Option<PathBuf> {
         .or_else(|| Some(home()?.join(".config")))
 }
 
+/// `$XDG_CACHE_HOME`, usually `~/.cache`.
+pub fn cache_home() -> Option<PathBuf> {
+    std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| Some(home()?.join(".cache")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

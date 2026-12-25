@@ -28,6 +28,9 @@ another owner or name, change it in `scripts/package-linux.sh`, `Cargo.toml`,
 5. The **Release** workflow builds the packages and creates a **draft** release with
    `SHA256SUMS.txt`. Review it on GitHub and publish it.
 
+Installed copies update themselves from the published release. `crates/reseed-core/src/update.rs`
+expects the current file names, `SHA256SUMS.txt` and tags like `v1.2.3`, so don't change them.
+
 "Run workflow" on the Release workflow only builds the packages, to test changes to them.
 
 ## What gets built

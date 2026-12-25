@@ -18,7 +18,7 @@ use reseed_core::model::{Origin, Program, Source};
 use reseed_core::restore::{self, Action, Step};
 use reseed_core::scan::{ScanError, installed_packages, scan};
 use reseed_core::system::System;
-use reseed_core::update;
+use reseed_core::update::{self, Update};
 
 use crate::icons::AppIcon;
 use crate::style;
@@ -73,6 +73,22 @@ pub enum Dialog {
     Installing(Install),
     /// Searching a package to install instead of a missing one.
     Find(Find),
+    /// Updating Reseed itself.
+    Update(Updating),
+}
+
+pub struct Updating {
+    pub update: Update,
+    pub state: UpdateState,
+}
+
+pub enum UpdateState {
+    /// Waits for the user to agree.
+    Ready,
+    /// Progress of the download. At 1 it is being installed and can't be stopped.
+    Running(f32, Stop),
+    Done,
+    Failed(String),
 }
 
 pub struct Find {
@@ -193,7 +209,14 @@ pub enum Message {
     RestoreFolder(Option<PathBuf>),
     MenuEntries(bool),
     UpdateCheck(bool),
-    UpdateChecked(Result<Option<String>, String>),
+    UpdateChecked(Result<Option<Update>, String>),
+    /// Offers to install the new version, or shows its web page if that is not possible.
+    GetUpdate,
+    InstallUpdate,
+    UpdateProgress(f32),
+    UpdateFinished(Result<(), String>),
+    /// Closes this version and starts the new one.
+    Restart,
     /// Opens a web page in the browser.
     Browse(String),
     Browsed(String, bool),
@@ -249,7 +272,7 @@ pub struct App {
     /// Indexes of the backup entries the list shows.
     pub visible_entries: Vec<usize>,
     /// A newer version of Reseed.
-    pub update: Option<String>,
+    pub update: Option<Update>,
     pub config: Config,
     /// Off in tests, which must not touch the settings of the user.
     persist: bool,
@@ -414,6 +437,10 @@ impl App {
                     Some(Dialog::Installing(install)) if !install.finished => {
                         install.stop.request();
                     }
+                    Some(Dialog::Update(Updating {
+                        state: UpdateState::Running(_, stop),
+                        ..
+                    })) => stop.request(),
                     _ => self.dialog = None,
                 }
                 Task::none()
@@ -432,6 +459,10 @@ impl App {
                     Some(Dialog::Installing(install)) if !install.finished => {
                         install.stop.request();
                     }
+                    Some(Dialog::Update(Updating {
+                        state: UpdateState::Running(_, stop),
+                        ..
+                    })) => stop.request(),
                     _ => return iced::exit(),
                 }
                 self.quitting = true;
@@ -659,12 +690,66 @@ impl App {
             Message::UpdateChecked(result) => {
                 match result {
                     // It may have been turned off meanwhile.
-                    Ok(version) if !self.config.no_update_check => self.update = version,
+                    Ok(update) if !self.config.no_update_check => self.update = update,
                     Ok(_) => {}
                     // Being offline is normal and nothing to bother the user with.
                     Err(e) => eprintln!("could not look for a new version: {e}"),
                 }
                 Task::none()
+            }
+            Message::GetUpdate => {
+                let Some(update) = self.update.clone().filter(|_| self.dialog.is_none()) else {
+                    return Task::none();
+                };
+                if update.kind.is_none() {
+                    return self.update(Message::Browse(update::page(&update.version)));
+                }
+                self.dialog = Some(Dialog::Update(Updating {
+                    update,
+                    state: UpdateState::Ready,
+                }));
+                Task::none()
+            }
+            Message::InstallUpdate => self.install_update(),
+            Message::UpdateProgress(fraction) => {
+                if let Some(Dialog::Update(updating)) = &mut self.dialog
+                    && let UpdateState::Running(progress, _) = &mut updating.state
+                {
+                    *progress = fraction;
+                }
+                Task::none()
+            }
+            Message::UpdateFinished(_) if self.quitting => iced::exit(),
+            Message::UpdateFinished(result) => {
+                let Some(Dialog::Update(updating)) = &mut self.dialog else {
+                    return Task::none();
+                };
+                let stopped =
+                    matches!(&updating.state, UpdateState::Running(_, s) if s.is_requested());
+                match result {
+                    Ok(()) => {
+                        updating.state = UpdateState::Done;
+                        self.update = None;
+                    }
+                    Err(_) if stopped => self.dialog = None,
+                    Err(e) => updating.state = UpdateState::Failed(e),
+                }
+                Task::none()
+            }
+            Message::Restart => {
+                let Some(Dialog::Update(updating)) = &mut self.dialog else {
+                    return Task::none();
+                };
+                let Some(kind) = &updating.update.kind else {
+                    return Task::none();
+                };
+                match update::restart(kind) {
+                    Ok(()) => iced::exit(),
+                    Err(e) => {
+                        updating.state = UpdateState::Failed(e);
+                        Task::none()
+                    }
+                }
             }
             Message::Browse(url) => {
                 let open = url.clone();
@@ -739,7 +824,36 @@ impl App {
         if self.config.no_update_check || !self.persist {
             return Task::none();
         }
-        Task::perform(update::newer(), Message::UpdateChecked)
+        let system = self.system.clone();
+        Task::perform(
+            async move { update::newer(&system).await },
+            Message::UpdateChecked,
+        )
+    }
+
+    fn install_update(&mut self) -> Task<Message> {
+        let Some(Dialog::Update(updating)) = &mut self.dialog else {
+            return Task::none();
+        };
+        let Some(kind) = updating.update.kind.clone() else {
+            return Task::none();
+        };
+        if matches!(updating.state, UpdateState::Running(..) | UpdateState::Done) {
+            return Task::none();
+        }
+        let stop = Stop::default();
+        updating.state = UpdateState::Running(0.0, stop.clone());
+        let version = updating.update.version.clone();
+        let (sender, receiver) = mpsc::unbounded();
+        let work = async move {
+            // Sending fails only if the app is closing.
+            let result = update::install(&version, &kind, &stop, &|fraction| {
+                let _ = sender.unbounded_send(Message::UpdateProgress(fraction));
+            })
+            .await;
+            let _ = sender.unbounded_send(Message::UpdateFinished(result));
+        };
+        Task::batch([Task::future(work).discard(), Task::stream(receiver)])
     }
 
     fn rescan(&mut self) -> Task<Message> {
@@ -925,7 +1039,11 @@ impl App {
     }
 
     fn installing(&self) -> bool {
-        matches!(&self.dialog, Some(Dialog::Installing(i)) if !i.finished)
+        match &self.dialog {
+            Some(Dialog::Installing(install)) => !install.finished,
+            Some(Dialog::Update(updating)) => matches!(updating.state, UpdateState::Running(..)),
+            _ => false,
+        }
     }
 
     /// Whether the check after an installation is complete.
@@ -1614,16 +1732,65 @@ mod tests {
         assert!(app.config.appimage_folders.is_empty());
     }
 
+    fn new_version(kind: Option<update::Kind>) -> Update {
+        Update {
+            version: "9.0.0".into(),
+            kind,
+        }
+    }
+
+    #[test]
+    fn updates_itself() {
+        let state = |app: &App| match &app.dialog {
+            Some(Dialog::Update(updating)) => match &updating.state {
+                UpdateState::Ready => "ready".to_string(),
+                UpdateState::Running(progress, _) => format!("running {progress}"),
+                UpdateState::Done => "done".into(),
+                UpdateState::Failed(e) => e.clone(),
+            },
+            _ => "closed".into(),
+        };
+        let mut app = app();
+        // Has to be installed by hand.
+        app.update = Some(new_version(None));
+        let _ = app.update(Message::GetUpdate);
+        assert_eq!(state(&app), "closed");
+
+        app.update = Some(new_version(Some(update::Kind::AppImage("/a".into()))));
+        let _ = app.update(Message::GetUpdate);
+        assert_eq!(state(&app), "ready");
+        // The returned tasks are not run, so nothing is downloaded.
+        let _ = app.update(Message::InstallUpdate);
+        let _ = app.update(Message::UpdateProgress(0.5));
+        let _ = app.update(Message::Escape);
+        let _ = app.update(Message::InstallUpdate);
+        assert_eq!(state(&app), "running 0.5");
+        let _ = app.update(Message::UpdateFinished(Err("broken".into())));
+        assert_eq!(state(&app), "broken");
+
+        let _ = app.update(Message::InstallUpdate);
+        let _ = app.update(Message::CloseDialog);
+        assert_eq!(state(&app), "running 0");
+        let _ = app.update(Message::UpdateFinished(Err("Stopped".into())));
+        assert_eq!(state(&app), "closed");
+
+        let _ = app.update(Message::GetUpdate);
+        let _ = app.update(Message::InstallUpdate);
+        let _ = app.update(Message::UpdateFinished(Ok(())));
+        assert_eq!(state(&app), "done");
+        assert!(app.update.is_none());
+    }
+
     #[test]
     fn tells_about_new_versions() {
         let mut app = app();
         let _ = app.update(Message::UpdateChecked(Err("offline".into())));
         assert!(app.update.is_none() && app.notice.is_none());
-        let _ = app.update(Message::UpdateChecked(Ok(Some("9.0.0".into()))));
-        assert_eq!(app.update.as_deref(), Some("9.0.0"));
+        let _ = app.update(Message::UpdateChecked(Ok(Some(new_version(None)))));
+        assert_eq!(app.update, Some(new_version(None)));
         let _ = app.update(Message::UpdateCheck(false));
         // The answer to an earlier question.
-        let _ = app.update(Message::UpdateChecked(Ok(Some("9.0.0".into()))));
+        let _ = app.update(Message::UpdateChecked(Ok(Some(new_version(None)))));
         assert!(app.update.is_none() && app.config.no_update_check);
 
         let _ = app.update(Message::Browsed("https://a".into(), false));

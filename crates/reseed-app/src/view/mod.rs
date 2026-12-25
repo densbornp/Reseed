@@ -7,6 +7,7 @@ mod installed;
 mod list;
 mod restore;
 mod settings;
+mod update;
 
 use iced::widget::{
     Column, button, column, container, opaque, row, space, stack, text, text_input,
@@ -14,7 +15,6 @@ use iced::widget::{
 use iced::{Alignment, Element, Length, Padding, Theme};
 use reseed_core::model::Source;
 use reseed_core::scan::ScanError;
-use reseed_core::update;
 
 use crate::app::{App, Message, Page, SEARCH, ScanState, index};
 use crate::icons::{Icon, icon};
@@ -75,13 +75,13 @@ impl App {
 
         container(
             bar.push(space::vertical())
-                .push(self.update.as_ref().map(|version| {
+                .push(self.update.as_ref().map(|update| {
                     nav(
                         Icon::Link,
-                        format!("Get version {version}"),
+                        format!("Get version {}", update.version),
                         None,
                         true,
-                        Message::Browse(update::page(version)),
+                        Message::GetUpdate,
                     )
                 }))
                 .push(page(Icon::Settings, "Settings", Page::Settings))

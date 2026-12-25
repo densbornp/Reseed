@@ -75,8 +75,16 @@ pub fn scene(app: &mut App) -> Task<Message> {
             app.update(Message::Page(crate::app::Page::Settings))
         }
         Ok("update") => {
-            let _ = app.update(Message::UpdateChecked(Ok(Some("9.0.0".into()))));
-            app.update(Message::Page(crate::app::Page::Settings))
+            let _ = app.update(Message::UpdateChecked(Ok(Some(
+                reseed_core::update::Update {
+                    version: "9.0.0".into(),
+                    kind: Some(reseed_core::update::Kind::Package(
+                        reseed_core::system::Manager::Dnf,
+                    )),
+                },
+            ))));
+            let _ = app.update(Message::Page(crate::app::Page::Settings));
+            app.update(Message::GetUpdate)
         }
         Ok("search") => app.update(Message::Search("video".into())),
         _ => Task::none(),

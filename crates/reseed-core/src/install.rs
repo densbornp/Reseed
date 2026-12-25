@@ -47,13 +47,13 @@ impl Stop {
         *self.0.borrow()
     }
 
-    async fn requested(&self) {
+    pub(crate) async fn requested(&self) {
         // Can't fail: `self` keeps the sender alive.
         let _ = self.0.subscribe().wait_for(|stop| *stop).await;
     }
 }
 
-const STOPPED: &str = "Stopped";
+pub(crate) const STOPPED: &str = "Stopped";
 
 /// Runs all steps in order. A failed step doesn't stop the following ones.
 pub async fn run(steps: &[Step], backup: &Path, stop: &Stop, report: &(dyn Fn(Event) + Sync)) {
@@ -185,7 +185,7 @@ impl Drop for StopFile {
 
 // ---- commands -----------------------------------------------------------------
 
-async fn command(
+pub(crate) async fn command(
     program: &str,
     args: &[String],
     root: bool,
@@ -347,7 +347,7 @@ async fn appimage(
     };
     report(Event::Line(format!("Downloading {url}")));
     tokio::select! {
-        result = download(&url, &mut file, report) => result?,
+        result = download(&url, &mut file, true, report) => result?,
         () = stop.requested() => return Err(STOPPED.into()),
     }
     let checksum = file.checksum();
@@ -368,9 +368,10 @@ fn file_error(path: &Path, error: &io::Error) -> String {
 }
 
 /// A file that only appears under its name once it is complete.
-struct NewFile {
+pub(crate) struct NewFile {
     target: PathBuf,
-    part: PathBuf,
+    /// Where it is until then.
+    pub part: PathBuf,
     file: File,
     hash: Sha256,
     /// The first bytes, to recognise the file type.
@@ -378,7 +379,7 @@ struct NewFile {
 }
 
 impl NewFile {
-    fn create(target: &Path) -> io::Result<Self> {
+    pub fn create(target: &Path) -> io::Result<Self> {
         let folder = target.parent().ok_or(io::ErrorKind::InvalidInput)?;
         std::fs::create_dir_all(folder)?;
         if target.symlink_metadata().is_ok() {
@@ -407,7 +408,7 @@ impl NewFile {
             .map_err(|e| file_error(&self.target, &e))
     }
 
-    fn checksum(&self) -> String {
+    pub fn checksum(&self) -> String {
         let hash = self.hash.clone().finalize();
         hash.iter().map(|b| format!("{b:02x}")).collect()
     }
@@ -417,20 +418,24 @@ impl NewFile {
     }
 
     fn finish(self) -> Result<(), String> {
+        if self.target.symlink_metadata().is_ok() {
+            let exists = io::ErrorKind::AlreadyExists.into();
+            return Err(file_error(&self.target, &exists));
+        }
+        let target = self.target.clone();
+        self.replace(&target)
+    }
+
+    /// Moves the complete AppImage over another one in the same folder.
+    pub fn replace(self, target: &Path) -> Result<(), String> {
         if !self.is_appimage() {
             return Err("This is not an AppImage.".into());
         }
-        let done = self
-            .file
+        self.file
             .set_permissions(PermissionsExt::from_mode(0o755))
             .and_then(|()| self.file.sync_all())
-            .and_then(|()| {
-                if self.target.symlink_metadata().is_ok() {
-                    return Err(io::ErrorKind::AlreadyExists.into());
-                }
-                std::fs::rename(&self.part, &self.target)
-            });
-        done.map_err(|e| file_error(&self.target, &e))
+            .and_then(|()| std::fs::rename(&self.part, target))
+            .map_err(|e| file_error(target, &e))
     }
 }
 
@@ -478,9 +483,11 @@ pub(crate) fn web_error(error: &reqwest::Error) -> String {
     format!("Download failed: {cause}")
 }
 
-async fn download(
+/// `appimage`: stop early if it is something else.
+pub(crate) async fn download(
     url: &str,
     file: &mut NewFile,
+    appimage: bool,
     report: &(dyn Fn(Event) + Sync),
 ) -> Result<(), String> {
     let response = client(url)?.get(url).send().await;
@@ -491,7 +498,7 @@ async fn download(
     let (mut done, mut reported) = (0u64, 0.0);
     while let Some(chunk) = response.chunk().await.map_err(|e| web_error(&e))? {
         file.write(&chunk)?;
-        if file.start.len() == 64 && !file.is_appimage() {
+        if appimage && file.start.len() == 64 && !file.is_appimage() {
             return Err(format!(
                 "The link leads to a web page or another file, not to an AppImage. \
                  Open it in your browser: {url}"

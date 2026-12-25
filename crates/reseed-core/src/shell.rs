@@ -459,8 +459,20 @@ pub enum Task {
     Zshrc { home: PathBuf },
 }
 
-/// Steps for everything that is missing or was chosen.
+/// Why nothing can be set up: Starship is missing and could not be found on GitHub. The other
+/// parts would be left half done without it.
+pub fn problem<'a>(state: &State, offers: &'a Offers) -> Option<&'a str> {
+    let error = offers.starship.as_ref().err();
+    error
+        .filter(|_| state.starship.is_none())
+        .map(String::as_str)
+}
+
+/// Steps for everything that is missing or was chosen. None if there is a [`problem`].
 pub fn plan(state: &State, offers: Option<&Offers>, choice: &Choice, system: &System) -> Vec<Step> {
+    if offers.is_some_and(|o| problem(state, o).is_some()) {
+        return Vec::new();
+    }
     let home = &state.home;
     let mut steps: Vec<Step> = system_step(state, choice, system).into_iter().collect();
     if !state.oh_my_zsh {
@@ -1118,6 +1130,13 @@ eval "$(starship init zsh)"
         assert!(first.contains("/bin/sh -c '/usr/bin/pacman -S --needed --noconfirm zsh git && test -x /usr/bin/zsh && "));
         assert!(first.ends_with("--shell /usr/bin/zsh me'"), "{first}");
 
+        let offline = Offers {
+            starship: Err("offline".into()),
+            ..offers.clone()
+        };
+        assert_eq!(problem(&state, &offline), Some("offline"));
+        assert!(plan(&state, Some(&offline), &choice, &system).is_empty());
+
         state.zsh = true;
         state.git = true;
         state.oh_my_zsh = true;
@@ -1126,7 +1145,9 @@ eval "$(starship init zsh)"
         state.zshrc = true;
         state.fonts = ["Hack".into()].into();
         choice.preset = None;
-        let steps = plan(&state, Some(&offers), &choice, &system);
+        // Not needed any more.
+        assert_eq!(problem(&state, &offline), None);
+        let steps = plan(&state, Some(&offline), &choice, &system);
         assert_eq!(steps.len(), 1);
         assert_eq!(steps[0].title, "Make zsh the default shell");
         choice.default_shell = false;

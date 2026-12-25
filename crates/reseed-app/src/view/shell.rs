@@ -4,7 +4,7 @@ use iced::widget::{
     Column, checkbox, column, container, radio, row, scrollable, space, text, text_input,
 };
 use iced::{Alignment, Element, Length};
-use reseed_core::shell::{Offers, PLUGINS, State, describe_preset, preset_title};
+use reseed_core::shell::{Offers, PLUGINS, State, describe_preset, preset_title, problem};
 
 use super::dialog::hint;
 use super::settings::{option, section};
@@ -23,6 +23,7 @@ impl App {
         let ready = shell.state.is_some() && shell.offers.is_some();
         let subtitle = match steps {
             _ if !ready => "Looking at what is installed and available…",
+            0 if self.shell_problem().is_some() => "Nothing can be set up at the moment",
             0 => "Everything is set up. You can still choose another look or more fonts.",
             _ => "Installs what is missing and keeps your own settings",
         };
@@ -72,6 +73,10 @@ impl App {
         )
     }
 
+    fn shell_problem(&self) -> Option<&str> {
+        problem(self.shell.state.as_ref()?, self.shell.offers.as_ref()?)
+    }
+
     /// The fixed part.
     fn included(&self, state: &State) -> Element<'_, Message> {
         let plugin = |name: &str| match name {
@@ -100,12 +105,12 @@ impl App {
                 state.starship.is_some(),
             ))
             .push(part(".zshrc", "Loads all of the above", state.zshrc));
-        let offline = match &self.shell.offers {
-            Some(Offers {
-                starship: Err(e), ..
-            }) if state.starship.is_none() => Some(hint(format!("Starship is left out: {e}"))),
-            _ => None,
-        };
+        let offline = self.shell_problem().map(|e| {
+            hint(format!(
+                "Starship could not be found on GitHub: {e}. Check your connection, then click \
+                 Rescan."
+            ))
+        });
         let default = match &state.login {
             Some((_, false)) => Some(option(
                 "Make zsh my default shell",

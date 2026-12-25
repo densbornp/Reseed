@@ -3,7 +3,7 @@
 User-facing changes per version. The section of a version becomes the text of its GitHub
 release, so write it for users.
 
-## Unreleased
+## 1.0.0 - 2026-12-25
 
 - **Updates**: Reseed can install new versions of itself. "Get version …" downloads the right
   package, checks it and installs it, then you can restart Reseed with one click. This works for

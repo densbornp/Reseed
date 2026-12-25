@@ -16,6 +16,10 @@ pub enum Icon {
     Search,
     Refresh,
     Alert,
+    Open,
+    Restore,
+    Check,
+    Close,
 }
 
 impl Icon {
@@ -40,6 +44,14 @@ impl Icon {
             Self::Refresh => {
                 r#"<path d="M20 12a8 8 0 1 1-2.400-5.700L20 8.500"/><path d="M20 4v4.500h-4.500"/>"#
             }
+            Self::Open => {
+                r#"<path d="M3 18.500V6a1.500 1.500 0 0 1 1.500-1.500H9L11.500 7H19a1.500 1.500 0 0 1 1.500 1.500V10"/><path d="M3 18.500 6 10h16l-3 8.500z"/>"#
+            }
+            Self::Restore => {
+                r#"<path d="M4 12a8 8 0 1 0 2.400-5.700L4 8.500"/><path d="M4 4v4.500h4.500"/><path d="M12 8v4.500l3 1.800"/>"#
+            }
+            Self::Check => r#"<path d="M20 6 9 17l-5-5"/>"#,
+            Self::Close => r#"<path d="M18 6 6 18M6 6l12 12"/>"#,
             Self::Alert => r#"<path d="M12 4 2.500 20h19z"/><path d="M12 10v4.500M12 17.300v.2"/>"#,
         }
     }

@@ -4,6 +4,7 @@ mod appimage;
 mod dnf;
 mod flatpak;
 
+use std::collections::HashSet;
 use std::process::Stdio;
 
 use tokio::process::Command;
@@ -34,6 +35,15 @@ pub async fn scan(source: Source, system: &System) -> Result<Vec<Program>, ScanE
     }?;
     sort(&mut programs);
     Ok(programs)
+}
+
+/// "name.arch" of every installed system package, including automatic dependencies.
+pub async fn installed_packages(system: &System) -> Result<HashSet<String>, ScanError> {
+    match system.manager {
+        Some(Manager::Dnf) => dnf::installed().await,
+        Some(other) => Err(ScanError::Unsupported(other.label())),
+        None => Err(ScanError::Unsupported("This system's")),
+    }
 }
 
 /// Runs file system work off the async threads.

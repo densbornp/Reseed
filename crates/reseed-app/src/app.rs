@@ -1,12 +1,18 @@
 //! Application state and what changes it. Drawing is in [`crate::view`].
 
-use std::path::Path;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
 
 use iced::keyboard::{self, Key, key::Named};
 use iced::widget::{operation, scrollable};
 use iced::{Subscription, Task, Theme, theme::Mode};
-use reseed_core::model::{Program, Source};
-use reseed_core::scan::{ScanError, scan};
+use reseed_core::backup::{self, Backup, BackupError, Entry, Progress, Request};
+use reseed_core::compare::{Installed, same_manager};
+use reseed_core::config::Config;
+use reseed_core::model::{Origin, Program, Source};
+use reseed_core::scan::{ScanError, installed_packages, scan};
 use reseed_core::system::System;
 
 use crate::icons::AppIcon;
@@ -29,8 +35,71 @@ pub enum ScanState {
     Failed(ScanError),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Page {
+    Installed,
+    Restore,
+}
+
+/// Which entries of an opened backup are shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Show {
+    All,
+    Missing,
+    Installed,
+}
+
+/// What covers the window.
+pub enum Dialog {
+    /// Options for a new backup.
+    Options {
+        include_files: bool,
+        /// AppImages without a download source: path, name and the link typed so far.
+        links: Vec<(PathBuf, String, String)>,
+    },
+    Saving(Arc<Progress>),
+}
+
+pub struct Notice {
+    pub ok: bool,
+    pub text: String,
+}
+
+/// A backup that was opened for restoring.
+pub struct Opened {
+    pub path: PathBuf,
+    pub backup: Backup,
+    /// Per entry; `None` if unknown, e.g. while still scanning.
+    pub installed: Vec<Option<bool>>,
+}
+
 #[derive(Debug, Clone)]
 pub enum Message {
+    Packages {
+        run: u32,
+        result: Result<HashSet<String>, ScanError>,
+    },
+    Page(Page),
+    Toggle(String),
+    /// Ticks or unticks everything the list shows.
+    ToggleShown(bool),
+    NewBackup,
+    IncludeFiles(bool),
+    Link(usize, String),
+    CloseDialog,
+    ChooseTarget,
+    Save(Option<PathBuf>),
+    Saved(PathBuf, usize, Result<(), BackupError>),
+    /// The user closes the window.
+    Quit,
+    /// Redraws the progress bar.
+    Tick,
+    ChooseBackup,
+    Open(Option<PathBuf>),
+    Loaded(PathBuf, Result<Backup, BackupError>),
+    Show(Show),
+    CloseNotice,
+    Escape,
     Scanned {
         run: u32,
         source: Source,
@@ -39,7 +108,6 @@ pub enum Message {
     Rescan,
     Search(String),
     FocusSearch,
-    ClearSearch,
     /// `None` shows all sources.
     Filter(Option<Source>),
     AllPackages(bool),
@@ -61,6 +129,23 @@ pub struct App {
     pub filter: Option<Source>,
     pub all_packages: bool,
     pub scroll: f32,
+    pub page: Page,
+    /// Keys of the ticked programs.
+    selected: HashSet<String>,
+    /// Keys of all programs seen so far. New ones are ticked if they are apps.
+    known: HashSet<String>,
+    /// All installed system packages; `None` until known.
+    packages: Option<HashSet<String>>,
+    /// Icons of installed programs by technical name, for entries of a backup.
+    pub icons: HashMap<String, AppIcon>,
+    pub dialog: Option<Dialog>,
+    pub notice: Option<Notice>,
+    pub opened: Option<Opened>,
+    pub show: Show,
+    /// Indexes of the backup entries the list shows.
+    pub visible_entries: Vec<usize>,
+    config: Config,
+    quitting: bool,
     /// What the list shows: scan and item index, sorted by name.
     pub visible: Vec<(usize, usize)>,
     mode: Mode,
@@ -68,6 +153,10 @@ pub struct App {
 
 impl App {
     pub fn new() -> (Self, Task<Message>) {
+        Self::with_config(Config::load())
+    }
+
+    fn with_config(config: Config) -> (Self, Task<Message>) {
         let mut app = Self {
             system: System::detect(),
             scans: [const { ScanState::Running }; 3],
@@ -76,6 +165,18 @@ impl App {
             filter: None,
             all_packages: false,
             scroll: 0.0,
+            page: Page::Installed,
+            selected: HashSet::new(),
+            known: HashSet::new(),
+            packages: None,
+            icons: HashMap::new(),
+            dialog: None,
+            notice: None,
+            opened: None,
+            show: Show::All,
+            visible_entries: Vec::new(),
+            config,
+            quitting: false,
             visible: Vec::new(),
             mode: Mode::None,
         };
@@ -94,9 +195,17 @@ impl App {
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
+        let redraw = match self.dialog {
+            Some(Dialog::Saving(_)) => {
+                iced::time::every(Duration::from_millis(100)).map(|_| Message::Tick)
+            }
+            _ => Subscription::none(),
+        };
         Subscription::batch([
             iced::system::theme_changes().map(Message::SystemTheme),
             keyboard::listen().filter_map(shortcut),
+            redraw,
+            iced::window::close_requests().map(|_| Message::Quit),
         ])
     }
 
@@ -108,6 +217,9 @@ impl App {
                 result,
             } => {
                 if run == self.run {
+                    if let Ok(items) = &result {
+                        self.learn(items);
+                    }
                     self.scans[index(source)] = match result {
                         Ok(items) => ScanState::Done(items),
                         Err(e) => ScanState::Failed(e),
@@ -116,6 +228,147 @@ impl App {
                 }
                 Task::none()
             }
+            Message::Packages { run, result } => {
+                if run == self.run {
+                    // The scan of the same source already shows why it failed.
+                    self.packages = result.ok();
+                    self.refresh();
+                }
+                Task::none()
+            }
+            // Shortcuts must not act on what a dialog covers.
+            Message::Rescan
+            | Message::FocusSearch
+            | Message::NewBackup
+            | Message::ChooseBackup
+            | Message::Page(_)
+                if self.dialog.is_some() =>
+            {
+                Task::none()
+            }
+            Message::Page(page) => {
+                self.page = page;
+                self.notice = None;
+                self.refresh_from_top()
+            }
+            Message::Toggle(key) => {
+                if !self.selected.remove(&key) {
+                    self.selected.insert(key);
+                }
+                Task::none()
+            }
+            Message::ToggleShown(on) => {
+                let keys: Vec<String> = self.shown().map(|i| i.program.key()).collect();
+                for key in keys {
+                    if on {
+                        self.selected.insert(key);
+                    } else {
+                        self.selected.remove(&key);
+                    }
+                }
+                Task::none()
+            }
+            Message::NewBackup => {
+                if self.page == Page::Installed && !self.scanning() && self.selected_count() > 0 {
+                    self.dialog = Some(self.backup_options());
+                }
+                Task::none()
+            }
+            Message::IncludeFiles(on) => {
+                if let Some(Dialog::Options { include_files, .. }) = &mut self.dialog {
+                    *include_files = on;
+                }
+                Task::none()
+            }
+            Message::Link(i, text) => {
+                if let Some(Dialog::Options { links, .. }) = &mut self.dialog
+                    && let Some((.., link)) = links.get_mut(i)
+                {
+                    *link = text;
+                }
+                Task::none()
+            }
+            Message::CloseDialog => {
+                match &self.dialog {
+                    // Closes by itself once the unfinished file is cleaned up.
+                    Some(Dialog::Saving(progress)) => progress.cancel(),
+                    _ => self.dialog = None,
+                }
+                Task::none()
+            }
+            Message::ChooseTarget => match &self.dialog {
+                Some(Dialog::Options { include_files, .. }) if self.links_valid() => {
+                    Task::perform(choose_target(*include_files), Message::Save)
+                }
+                _ => Task::none(),
+            },
+            Message::Save(path) => path.map_or_else(Task::none, |path| self.save(path)),
+            Message::Quit => {
+                let Some(Dialog::Saving(progress)) = &self.dialog else {
+                    return iced::exit();
+                };
+                // Leave once the unfinished file is cleaned up.
+                progress.cancel();
+                self.quitting = true;
+                Task::none()
+            }
+            Message::Saved(..) if self.quitting => iced::exit(),
+            Message::Saved(path, count, result) => {
+                self.dialog = None;
+                self.notice = match result {
+                    Ok(()) => Some(Notice {
+                        ok: true,
+                        text: format!("Saved {count} programs to {}", path.display()),
+                    }),
+                    Err(BackupError::Cancelled) => None,
+                    Err(e) => Some(Notice {
+                        ok: false,
+                        text: e.to_string(),
+                    }),
+                };
+                Task::none()
+            }
+            Message::Tick => Task::none(),
+            Message::ChooseBackup => Task::perform(choose_backup(), Message::Open),
+            Message::Open(path) => path.map_or_else(Task::none, |path| {
+                let from = path.clone();
+                Task::perform(blocking(move || backup::load(&from)), move |result| {
+                    Message::Loaded(path.clone(), result)
+                })
+            }),
+            Message::Loaded(path, result) => {
+                self.page = Page::Restore;
+                match result {
+                    Ok(backup) => {
+                        self.notice = None;
+                        self.show = Show::All;
+                        self.query.clear();
+                        self.filter = None;
+                        self.opened = Some(Opened {
+                            path,
+                            installed: Vec::new(),
+                            backup,
+                        });
+                    }
+                    // A backup that is already open stays open.
+                    Err(e) => {
+                        self.notice = Some(Notice {
+                            ok: false,
+                            text: e.to_string(),
+                        });
+                    }
+                }
+                self.refresh_from_top()
+            }
+            Message::Show(show) => {
+                self.show = show;
+                self.refresh_from_top()
+            }
+            Message::CloseNotice => {
+                self.notice = None;
+                Task::none()
+            }
+            Message::Escape if self.dialog.is_some() => self.update(Message::CloseDialog),
             Message::Rescan if self.scanning() => Task::none(),
             Message::Rescan => self.rescan(),
             Message::Search(query) => {
@@ -125,7 +378,7 @@ impl App {
             Message::FocusSearch => {
                 Task::batch([operation::focus(SEARCH), operation::select_all(SEARCH)])
             }
-            Message::ClearSearch => {
+            Message::Escape => {
                 self.query.clear();
                 self.refresh_from_top()
             }
@@ -148,17 +401,21 @@ impl App {
             #[cfg(feature = "screenshot")]
             Message::DevScene => crate::dev::scene(self),
             #[cfg(feature = "screenshot")]
-            Message::DevShot(shot) => crate::dev::save(&shot),
+            Message::DevShot(shot) => {
+                crate::dev::save(&shot);
+                self.update(Message::Quit)
+            }
         }
     }
 
     fn rescan(&mut self) -> Task<Message> {
         self.run += 1;
         self.scans = [const { ScanState::Running }; 3];
+        self.packages = None;
         self.refresh();
         // Each source reports on its own, so fast ones show up immediately.
         let run = self.run;
-        Task::batch(Source::ALL.map(|source| {
+        let scans = Task::batch(Source::ALL.map(|source| {
             Task::perform(load(source, self.system.clone()), move |result| {
                 Message::Scanned {
                     run,
@@ -166,7 +423,147 @@ impl App {
                     result,
                 }
             })
-        }))
+        }));
+        let system = self.system.clone();
+        let packages = Task::perform(
+            async move { installed_packages(&system).await },
+            move |result| Message::Packages { run, result },
+        );
+        Task::batch([scans, packages])
+    }
+
+    /// Ticks apps that weren't there before. What the user ticked or unticked stays.
+    fn learn(&mut self, items: &[Item]) {
+        for item in items {
+            let key = item.program.key();
+            if self.known.insert(key.clone()) && item.program.is_app {
+                self.selected.insert(key);
+            }
+            if let Some(icon) = &item.icon {
+                self.icons.insert(icon_key(&item.program), icon.clone());
+            }
+        }
+    }
+
+    fn backup_options(&self) -> Dialog {
+        let links = self
+            .selected_programs()
+            .filter(|p| !p.has_source())
+            .filter_map(|p| match &p.origin {
+                Origin::AppImage { path, .. } => {
+                    let link = self.config.appimage_links.get(path);
+                    Some((
+                        path.clone(),
+                        p.name.clone(),
+                        link.cloned().unwrap_or_default(),
+                    ))
+                }
+                _ => None,
+            })
+            .collect();
+        Dialog::Options {
+            include_files: false,
+            links,
+        }
+    }
+
+    /// Empty links are fine, they are optional. Included files need none.
+    pub fn links_valid(&self) -> bool {
+        match &self.dialog {
+            Some(Dialog::Options {
+                include_files,
+                links,
+            }) => *include_files || links.iter().all(|(.., l)| link_ok(l)),
+            _ => false,
+        }
+    }
+
+    fn save(&mut self, path: PathBuf) -> Task<Message> {
+        let Some(Dialog::Options {
+            include_files,
+            links,
+        }) = &self.dialog
+        else {
+            return Task::none();
+        };
+        for (appimage, _, link) in links {
+            let link = link.trim();
+            if link.is_empty() {
+                self.config.appimage_links.remove(appimage);
+            } else if backup::is_link(link) {
+                self.config
+                    .appimage_links
+                    .insert(appimage.clone(), link.into());
+            }
+        }
+        let request = Request {
+            system: self.system.clone(),
+            programs: self.selected_programs().cloned().collect(),
+            links: self.config.appimage_links.clone(),
+            include_files: *include_files,
+        };
+        let progress = Arc::new(Progress::default());
+        self.dialog = Some(Dialog::Saving(progress.clone()));
+        self.notice = None;
+
+        let config = self.config.clone();
+        let count = request.programs.len();
+        let target = path.clone();
+        let work = move || {
+            // Only a convenience for next time, so it must not stop the backup.
+            if let Err(e) = config.save() {
+                eprintln!("could not save the settings: {e}");
+            }
+            let target = with_extension(target, request.include_files)?;
+            backup::save(&target, &request, &progress)?;
+            Ok(target)
+        };
+        Task::perform(blocking(work), move |result| match result {
+            Ok(target) => Message::Saved(target, count, Ok(())),
+            Err(e) => Message::Saved(path.clone(), count, Err(e)),
+        })
+    }
+
+    pub fn is_selected(&self, program: &Program) -> bool {
+        self.selected.contains(&program.key())
+    }
+
+    /// The ticked programs, including those hidden by a filter or search.
+    pub fn selected_programs(&self) -> impl Iterator<Item = &Program> {
+        self.scans
+            .iter()
+            .filter_map(|s| match s {
+                ScanState::Done(items) => Some(items),
+                _ => None,
+            })
+            .flatten()
+            .map(|i| &i.program)
+            .filter(|p| self.is_selected(p))
+    }
+
+    pub fn selected_count(&self) -> usize {
+        self.selected_programs().count()
+    }
+
+    /// The items the list of installed programs shows.
+    pub fn shown(&self) -> impl Iterator<Item = &Item> {
+        self.visible.iter().filter_map(|at| self.item(*at))
+    }
+
+    pub fn entry(&self, i: usize) -> Option<(&Entry, Option<bool>)> {
+        let opened = self.opened.as_ref()?;
+        let installed = opened.installed.get(i).copied().flatten();
+        Some((opened.backup.programs.get(i)?, installed))
+    }
+
+    /// How many entries of the opened backup come from a source.
+    pub fn count_entries(&self, source: Option<Source>) -> usize {
+        self.opened.as_ref().map_or(0, |o| {
+            let programs = o.backup.programs.iter();
+            programs
+                .filter(|e| source.is_none_or(|s| s == e.source()))
+                .count()
+        })
     }
 
     pub fn scanning(&self) -> bool {
@@ -218,6 +615,64 @@ impl App {
         }
         visible.sort();
         self.visible = visible.into_iter().map(|(_, at)| at).collect();
+        self.refresh_entries();
+    }
+
+    fn refresh_entries(&mut self) {
+        let Some(mut opened) = self.opened.take() else {
+            self.visible_entries.clear();
+            return;
+        };
+        let programs = self
+            .scans
+            .iter()
+            .filter_map(|s| match s {
+                ScanState::Done(items) => Some(items),
+                _ => None,
+            })
+            .flatten()
+            .map(|i| &i.program);
+        let empty = HashSet::new();
+        let here = Installed::new(self.packages.as_ref().unwrap_or(&empty), programs);
+        let same = same_manager(opened.backup.system.manager, self.system.manager);
+        opened.installed = opened
+            .backup
+            .programs
+            .iter()
+            .map(|entry| {
+                let known = match entry.source() {
+                    Source::Native => self.packages.is_some(),
+                    source => match &self.scans[index(source)] {
+                        ScanState::Done(_) => true,
+                        // Without Flatpak no Flatpak app is installed.
+                        ScanState::Failed(e) => *e == ScanError::NotInstalled,
+                        ScanState::Running => false,
+                    },
+                };
+                known.then(|| here.contains(entry, same))
+            })
+            .collect();
+
+        let mut visible: Vec<(String, usize)> = opened
+            .backup
+            .programs
+            .iter()
+            .zip(&opened.installed)
+            .enumerate()
+            .filter(|(_, (entry, installed))| {
+                let show = match self.show {
+                    Show::All => true,
+                    Show::Missing => **installed == Some(false),
+                    Show::Installed => **installed == Some(true),
+                };
+                show && self.filter.is_none_or(|f| f == entry.source())
+                    && entry.matches(&self.query)
+            })
+            .map(|(i, (entry, _))| (entry.name.to_lowercase(), i))
+            .collect();
+        visible.sort();
+        self.visible_entries = visible.into_iter().map(|(_, i)| i).collect();
+        self.opened = Some(opened);
     }
 }
 
@@ -227,6 +682,75 @@ pub fn index(source: Source) -> usize {
         Source::Flatpak => 1,
         Source::AppImage => 2,
     }
+}
+
+/// Under which name the icon of a program is found for a backup entry.
+fn icon_key(program: &Program) -> String {
+    match &program.origin {
+        Origin::AppImage { path, .. } => path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned(),
+        _ => program.technical_name(),
+    }
+}
+
+pub fn link_ok(link: &str) -> bool {
+    link.trim().is_empty() || backup::is_link(link.trim())
+}
+
+/// Runs slow file work off the interface thread.
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, BackupError> + Send + 'static,
+) -> Result<T, BackupError> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .unwrap_or_else(|e| Err(BackupError::Damaged(e.to_string())))
+}
+
+fn extension(include_files: bool) -> &'static str {
+    if include_files { "zip" } else { "json" }
+}
+
+/// Adds the file extension if the user left it out. The file dialog has only asked about
+/// replacing the name that was typed, so another existing file is not overwritten.
+fn with_extension(path: PathBuf, include_files: bool) -> Result<PathBuf, BackupError> {
+    let ext = extension(include_files);
+    if path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case(ext))
+    {
+        return Ok(path);
+    }
+    let mut name = path.into_os_string();
+    name.push(format!(".{ext}"));
+    let path = PathBuf::from(name);
+    if path.exists() {
+        return Err(BackupError::Write(path, "the file already exists".into()));
+    }
+    Ok(path)
+}
+
+async fn choose_target(include_files: bool) -> Option<PathBuf> {
+    let ext = extension(include_files);
+    let date = chrono::Local::now().format("%Y-%m-%d");
+    let file = rfd::AsyncFileDialog::new()
+        .set_title("Save backup")
+        .set_file_name(format!("reseed-{date}.{ext}"))
+        .add_filter("Reseed backup", &[ext])
+        .save_file()
+        .await?;
+    Some(file.path().to_path_buf())
+}
+
+async fn choose_backup() -> Option<PathBuf> {
+    let file = rfd::AsyncFileDialog::new()
+        .set_title("Open backup")
+        .add_filter("Reseed backup", &["json", "zip"])
+        .pick_file()
+        .await?;
+    Some(file.path().to_path_buf())
 }
 
 async fn load(source: Source, system: System) -> Result<Vec<Item>, ScanError> {
@@ -252,9 +776,11 @@ fn shortcut(event: keyboard::Event) -> Option<Message> {
         return None;
     };
     match key.as_ref() {
-        Key::Named(Named::Escape) => Some(Message::ClearSearch),
+        Key::Named(Named::Escape) => Some(Message::Escape),
         Key::Named(Named::F5) => Some(Message::Rescan),
         Key::Character("f") if modifiers.command() => Some(Message::FocusSearch),
+        Key::Character("s") if modifiers.command() => Some(Message::NewBackup),
+        Key::Character("o") if modifiers.command() => Some(Message::ChooseBackup),
         Key::Character("r") if modifiers.command() => Some(Message::Rescan),
         _ => None,
     }
@@ -294,13 +820,14 @@ mod tests {
             branch: "stable".into(),
             arch: "x86_64".into(),
             remote: "flathub".into(),
+            remote_url: None,
             installation: "user".into(),
         };
         item(name, true, origin)
     }
 
     fn app() -> App {
-        let (mut app, _) = App::new();
+        let (mut app, _) = App::with_config(Config::default());
         let run = app.run;
         for (source, items) in [
             (
@@ -339,7 +866,7 @@ mod tests {
         assert_eq!(names(&app), ["bash", "Zed"]);
         let _ = app.update(Message::Search("ze".into()));
         assert_eq!(names(&app), ["Zed"]);
-        let _ = app.update(Message::ClearSearch);
+        let _ = app.update(Message::Escape);
         assert_eq!(names(&app), ["bash", "Zed"]);
     }
 
@@ -354,5 +881,113 @@ mod tests {
         });
         assert!(app.visible.is_empty());
         assert!(app.scanning());
+    }
+
+    #[test]
+    fn apps_are_ticked_and_choices_survive_a_rescan() {
+        let mut app = app();
+        let ticked = |app: &App| {
+            let mut names: Vec<_> = app.selected_programs().map(|p| p.name.clone()).collect();
+            names.sort();
+            names
+        };
+        assert_eq!(ticked(&app), ["Zed", "gimp"]);
+        let _ = app.update(Message::Toggle(native("Zed", true).program.key()));
+        let _ = app.update(Message::Rescan);
+        let _ = app.update(Message::Scanned {
+            run: app.run,
+            source: Source::Native,
+            result: Ok(vec![native("New", true), native("Zed", true)]),
+        });
+        assert_eq!(ticked(&app), ["New"]);
+
+        // Only touches what the list shows.
+        let _ = app.update(Message::Search("zed".into()));
+        let _ = app.update(Message::ToggleShown(true));
+        assert_eq!(ticked(&app), ["New", "Zed"]);
+        let _ = app.update(Message::ToggleShown(false));
+        assert_eq!(ticked(&app), ["New"]);
+    }
+
+    fn backup() -> Backup {
+        serde_json::from_str(
+            r#"{"format":"reseed-backup","version":1,"created":"2026-12-25T12:00:00Z",
+            "system":{"name":"X","manager":null,"arch":"x86_64"},"programs":[
+            {"name":"Zed","source":"native","package":"zed","arch":"x86_64","repo":null},
+            {"name":"Vim","source":"native","package":"vim","arch":"x86_64","repo":null},
+            {"name":"GIMP","source":"flatpak","app_id":"org.gimp","branch":"stable",
+             "arch":"x86_64","remote":"flathub","remote_url":null,"installation":"user"}]}"#,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn compares_an_opened_backup() {
+        let mut app = app();
+        let _ = app.update(Message::Loaded("/b.json".into(), Ok(backup())));
+        assert_eq!(app.page, Page::Restore);
+        let status = |app: &App| app.opened.as_ref().unwrap().installed.clone();
+        // System packages aren't known yet.
+        assert_eq!(status(&app), [None, None, Some(true)]);
+        let _ = app.update(Message::Packages {
+            run: app.run,
+            result: Ok(["zed.x86_64".to_string()].into()),
+        });
+        assert_eq!(status(&app), [Some(true), Some(false), Some(true)]);
+        let _ = app.update(Message::Show(Show::Missing));
+        assert_eq!(app.visible_entries, [1]);
+
+        // A file that can't be opened doesn't close the current one.
+        let _ = app.update(Message::Loaded(
+            "/c.json".into(),
+            Err(BackupError::NotABackup),
+        ));
+        assert!(app.opened.is_some());
+        assert!(!app.notice.as_ref().unwrap().ok);
+    }
+
+    #[test]
+    fn dialog_blocks_shortcuts_and_checks_links() {
+        let mut app = app();
+        let _ = app.update(Message::Scanned {
+            run: app.run,
+            source: Source::AppImage,
+            result: Ok(vec![item(
+                "Notes",
+                true,
+                Origin::AppImage {
+                    path: "/notes".into(),
+                    size: 1,
+                    update_info: None,
+                },
+            )]),
+        });
+        let _ = app.update(Message::NewBackup);
+        assert!(app.links_valid());
+        let _ = app.update(Message::Link(0, "notes.example".into()));
+        assert!(!app.links_valid());
+        let _ = app.update(Message::IncludeFiles(true));
+        assert!(app.links_valid());
+        let _ = app.update(Message::IncludeFiles(false));
+        let _ = app.update(Message::Link(0, "https://notes.example ".into()));
+        assert!(app.links_valid());
+        let _ = app.update(Message::Rescan);
+        assert!(!app.scanning());
+        let _ = app.update(Message::Escape);
+        assert!(app.dialog.is_none());
+    }
+
+    #[test]
+    fn never_replaces_a_file_the_dialog_did_not_ask_about() {
+        let dir = std::env::temp_dir().join(format!("reseed-ext-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.json"), "").unwrap();
+        let taken = with_extension(dir.join("a"), false);
+        let typed = with_extension(dir.join("a.json"), false);
+        let free = with_extension(dir.join("a"), true);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(matches!(taken, Err(BackupError::Write(..))));
+        assert_eq!(typed, Ok(dir.join("a.json")));
+        assert_eq!(free, Ok(dir.join("a.zip")));
     }
 }

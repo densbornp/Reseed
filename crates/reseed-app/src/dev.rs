@@ -3,7 +3,9 @@
 //! ```text
 //! RESEED_SCREENSHOT=shot.png RESEED_SCENE=all cargo run --features screenshot
 //! ```
-//! Scenes: `main` (default), `all` (all packages, scrolled down), `appimage`, `search`.
+//! Scenes: `main` (default), `all` (all packages, scrolled down), `appimage`, `search`,
+//! `dialog`, `save` and `restore`. `save` writes the backup `RESEED_FILE` with AppImage files,
+//! `restore` opens it.
 //! `RESEED_THEME=light|dark` overrides the system theme.
 
 use std::time::Duration;
@@ -36,6 +38,13 @@ pub fn scene(app: &mut App) -> Task<Message> {
             operation::scroll_to(LIST, scrollable::AbsoluteOffset { x: 0.0, y: 9000.0 }),
         ]),
         Ok("appimage") => app.update(Message::Filter(Some(Source::AppImage))),
+        Ok("dialog") => app.update(Message::NewBackup),
+        Ok("save") => {
+            let _ = app.update(Message::NewBackup);
+            let _ = app.update(Message::IncludeFiles(true));
+            app.update(Message::Save(file()))
+        }
+        Ok("restore") => app.update(Message::Open(file())),
         Ok("search") => app.update(Message::Search("video".into())),
         _ => Task::none(),
     };
@@ -46,7 +55,11 @@ pub fn scene(app: &mut App) -> Task<Message> {
     Task::batch([setup, shot])
 }
 
-pub fn save(shot: &iced::window::Screenshot) -> Task<Message> {
+fn file() -> Option<std::path::PathBuf> {
+    std::env::var_os("RESEED_FILE").map(Into::into)
+}
+
+pub fn save(shot: &iced::window::Screenshot) {
     let path = std::env::var("RESEED_SCREENSHOT").unwrap_or_default();
     let size = shot.size;
     match image::save_buffer(
@@ -59,5 +72,4 @@ pub fn save(shot: &iced::window::Screenshot) -> Task<Message> {
         Ok(()) => println!("saved {path}"),
         Err(e) => eprintln!("{path}: {e}"),
     }
-    iced::exit()
 }

@@ -1,7 +1,7 @@
 //! Fedora and RHEL packages. Lists what the user (or the installer) asked for,
 //! without the dependencies that were pulled in automatically.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use super::{ScanError, blocking, output};
@@ -29,6 +29,12 @@ pub async fn scan() -> Result<Vec<Program>, ScanError> {
     let (packages, entries) = (packages?, entries?);
     let owners = owners(&entries).await?;
     blocking(move || build(&packages, &entries, &owners, &IconFinder::system())).await
+}
+
+/// "name.arch" of every installed package, dependencies included.
+pub async fn installed() -> Result<HashSet<String>, ScanError> {
+    let list = output("rpm", &["-qa", "--qf", "%{NAME}.%{ARCH}\\n"], false).await?;
+    Ok(list.lines().map(str::to_string).collect())
 }
 
 /// `.desktop` file → "name.arch" of the package it belongs to.

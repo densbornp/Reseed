@@ -1,7 +1,7 @@
 //! Themes and the look of all widgets. Views only use these, never raw colours.
 
 use iced::theme::{Mode, Palette};
-use iced::widget::{button, container, scrollable, text, text_input};
+use iced::widget::{button, checkbox, container, progress_bar, scrollable, text, text_input};
 use iced::{Background, Border, Color, Font, Shadow, Theme, Vector, color, font};
 use reseed_core::model::Source;
 
@@ -64,10 +64,6 @@ pub fn muted(theme: &Theme) -> Color {
 
 pub fn primary(theme: &Theme) -> Color {
     theme.palette().primary
-}
-
-pub fn warning(theme: &Theme) -> Color {
-    theme.palette().warning
 }
 
 pub fn line(theme: &Theme) -> Color {
@@ -180,9 +176,46 @@ pub fn letter(source: Source) -> impl Fn(&Theme) -> container::Style {
 }
 
 pub fn notice(theme: &Theme) -> container::Style {
+    message(theme, theme.palette().warning)
+}
+
+pub fn success_notice(theme: &Theme) -> container::Style {
+    message(theme, theme.palette().success)
+}
+
+fn message(theme: &Theme, color: Color) -> container::Style {
     container::Style {
         text_color: Some(theme.palette().text),
-        ..tinted_box(theme, theme.palette().warning, RADIUS_SM)
+        ..tinted_box(theme, color, RADIUS_SM)
+    }
+}
+
+/// Whether a backup entry is installed; `None` is unknown.
+pub fn status(installed: Option<bool>) -> impl Fn(&Theme) -> container::Style {
+    move |theme| match installed {
+        Some(true) => tinted_box(theme, theme.palette().success, 999.0),
+        Some(false) => tinted_box(theme, theme.palette().warning, 999.0),
+        None => tinted_box(theme, muted(theme), 999.0),
+    }
+}
+
+/// Darkens the window behind a dialog.
+pub fn backdrop(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(alpha(Color::BLACK, 0.45).into()),
+        ..Default::default()
+    }
+}
+
+pub fn dialog(theme: &Theme) -> container::Style {
+    container::Style {
+        text_color: Some(theme.palette().text),
+        shadow: Shadow {
+            color: alpha(Color::BLACK, 0.35),
+            offset: Vector::new(0.0, 12.0),
+            blur_radius: 40.0,
+        },
+        ..card(theme)
     }
 }
 
@@ -214,6 +247,60 @@ pub fn secondary(theme: &Theme, status: button::Status) -> button::Style {
         _ => text,
     };
     base_button(Some(bg), fg, line(theme))
+}
+
+pub fn primary_button(theme: &Theme, status: button::Status) -> button::Style {
+    let p = theme.palette();
+    let text = theme.extended_palette().primary.base.text;
+    let (bg, fg) = match status {
+        button::Status::Disabled => (alpha(p.text, 0.08), muted(theme)),
+        button::Status::Hovered | button::Status::Pressed => (mix(p.primary, p.text, 0.12), text),
+        button::Status::Active => (p.primary, text),
+    };
+    base_button(Some(bg), fg, Color::TRANSPARENT)
+}
+
+/// A row of the list that can be clicked.
+pub fn row(theme: &Theme, status: button::Status) -> button::Style {
+    let bg = match status {
+        button::Status::Hovered => Some(alpha(theme.palette().text, 0.04)),
+        button::Status::Pressed => Some(alpha(theme.palette().text, 0.07)),
+        _ => None,
+    };
+    let mut style = base_button(bg, theme.palette().text, Color::TRANSPARENT);
+    style.border.radius = 0.0.into();
+    style
+}
+
+pub fn tick(theme: &Theme, status: checkbox::Status) -> checkbox::Style {
+    let mut style = checkbox::primary(theme, status);
+    let (checkbox::Status::Active { is_checked }
+    | checkbox::Status::Hovered { is_checked }
+    | checkbox::Status::Disabled { is_checked }) = status;
+    if !is_checked {
+        style.background = raised(theme).into();
+        style.border.color = mix(line(theme), theme.palette().text, 0.25);
+    }
+    style.border.radius = 4.0.into();
+    style.text_color = Some(theme.palette().text);
+    style
+}
+
+pub fn progress(theme: &Theme) -> progress_bar::Style {
+    progress_bar::Style {
+        background: alpha(theme.palette().text, 0.1).into(),
+        bar: theme.palette().primary.into(),
+        border: Border {
+            radius: 999.0.into(),
+            ..Default::default()
+        },
+    }
+}
+
+pub fn invalid_input(theme: &Theme, status: text_input::Status) -> text_input::Style {
+    let mut style = input(theme, status);
+    style.border.color = theme.palette().danger;
+    style
 }
 
 pub fn nav(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {

@@ -12,6 +12,11 @@ reseed-core.workspace = true
 tokio.workspace = true
 iced.workspace = true
 image.workspace = true
+chrono.workspace = true
+rfd.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
 
 [features]
 # Dev tool: RESEED_SCREENSHOT=<file.png> saves a screenshot of the window and exits.

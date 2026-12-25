@@ -42,6 +42,8 @@ pub enum Origin {
         branch: String,
         arch: String,
         remote: String,
+        /// `None` if the app was installed from a downloaded file.
+        remote_url: Option<String>,
         /// "user", "system" or the name of a custom installation.
         installation: String,
     },
@@ -71,15 +73,42 @@ impl Program {
         }
     }
 
+    /// Identifies the program on this system.
+    pub fn key(&self) -> String {
+        match &self.origin {
+            Origin::Native { package, arch, .. } => format!("native:{package}.{arch}"),
+            Origin::Flatpak {
+                app_id,
+                branch,
+                installation,
+                ..
+            } => format!("flatpak:{installation}:{app_id}//{branch}"),
+            Origin::AppImage { path, .. } => format!("appimage:{}", path.display()),
+        }
+    }
+
+    /// Whether it is known where to get the program again.
+    pub fn has_source(&self) -> bool {
+        match &self.origin {
+            Origin::Native { repo, .. } => repo.is_some(),
+            Origin::Flatpak { remote_url, .. } => remote_url.is_some(),
+            Origin::AppImage { update_info, .. } => update_info.is_some(),
+        }
+    }
+
     /// Whether every word of `query` occurs in the name, technical name or summary.
     pub fn matches(&self, query: &str) -> bool {
-        let text = format!("{}\n{}\n{}", self.name, self.technical_name(), self.summary);
-        let text = text.to_lowercase();
-        query
-            .to_lowercase()
-            .split_whitespace()
-            .all(|w| text.contains(w))
+        matches(query, [&self.name, &self.technical_name(), &self.summary])
     }
+}
+
+/// Whether every word of `query` occurs in one of the texts, ignoring case.
+pub fn matches(query: &str, texts: [&str; 3]) -> bool {
+    let text = texts.join("\n").to_lowercase();
+    query
+        .to_lowercase()
+        .split_whitespace()
+        .all(|w| text.contains(w))
 }
 
 /// Sorts by name, ignoring case, then by technical name so the order is stable.

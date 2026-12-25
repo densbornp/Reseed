@@ -54,6 +54,11 @@ libraries, fonts and everything else.
 
 Reseed never runs as root and never starts the AppImages it finds.
 
+## New versions
+
+Reseed asks GitHub at startup whether there is a new version and shows a link to it. It sends
+nothing about you or your system. You can turn this off in **Settings**.
+
 ## Backups
 
 **Installed** → tick programs → **Back up**. All apps are ticked at first. The backup is
@@ -82,7 +87,10 @@ commands and downloads, and only starts after you confirm.
 - Restoring never removes programs and never replaces AppImages.
 - Missing package repositories and Flatpak remotes other than Flathub are only named: adding
   one means trusting its owner, so that is up to you.
-- AppImages get no menu entry.
+- Restored AppImages are added to your app menu, with the name and icon they contain. The entry
+  disappears if you delete the AppImage. You can turn this off in **Settings**.
+- If system packages conflict, only those with a problem are left out and all others are
+  installed.
 
 ## Shortcuts
 

@@ -2,13 +2,14 @@
 
 use std::path::Path;
 
-use iced::widget::{Column, button, column, container, row, scrollable, text};
+use iced::widget::{Column, button, checkbox, column, container, row, scrollable, text};
 use iced::{Alignment, Element, Length};
 use reseed_core::config::ThemeChoice;
 use reseed_core::scan::appimage::FOLDERS;
+use reseed_core::update::{self, PROJECT};
 
 use super::dialog::hint;
-use super::{page_frame, secondary, segments, title};
+use super::{page_frame, primary, secondary, segments, title};
 use crate::app::{App, Message};
 use crate::icons::{Icon, icon};
 use crate::style::{self, BOLD};
@@ -57,6 +58,40 @@ impl App {
         .push(reset)
         .spacing(8)
         .align_y(Alignment::Center);
+        let restore = column![
+            restore,
+            option(
+                "Add them to the app menu",
+                !self.config.no_menu_entries,
+                Message::MenuEntries
+            )
+        ]
+        .spacing(12);
+
+        let version = match &self.update {
+            Some(new) => format!("Reseed {VERSION}. Version {new} is available."),
+            None => format!("Reseed {VERSION}, open source under the MIT license"),
+        };
+        let get = self.update.as_ref().map(|new| {
+            let page = Message::Browse(update::page(new));
+            primary(format!("Get version {new}"), Some(page))
+        });
+        let about = column![
+            hint(version),
+            row![secondary(
+                Icon::Link,
+                "GitHub",
+                Some(Message::Browse(PROJECT.into()))
+            )]
+            .push(get)
+            .spacing(8),
+            option(
+                "Look for a new version at startup (asks github.com)",
+                !self.config.no_update_check,
+                Message::UpdateCheck
+            )
+        ]
+        .spacing(12);
 
         let sections = column![
             section("Theme", None, appearance.into()),
@@ -66,14 +101,7 @@ impl App {
                 search.into(),
             ),
             section("Put restored AppImages in", None, restore.into()),
-            section(
-                "About",
-                None,
-                hint(format!(
-                    "Reseed {}, open source under the MIT license",
-                    env!("CARGO_PKG_VERSION")
-                )),
-            ),
+            section("About", None, about.into()),
         ]
         .spacing(16)
         .max_width(720);
@@ -90,6 +118,23 @@ impl App {
             ),
         )
     }
+}
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+fn option<'a>(
+    label: &'a str,
+    on: bool,
+    change: impl Fn(bool) -> Message + 'a,
+) -> Element<'a, Message> {
+    checkbox(on)
+        .label(label)
+        .on_toggle(change)
+        .size(17)
+        .text_size(14)
+        .spacing(10)
+        .style(style::tick)
+        .into()
 }
 
 fn section<'a>(

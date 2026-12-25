@@ -18,6 +18,7 @@ use reseed_core::model::{Origin, Program, Source};
 use reseed_core::restore::{self, Action, Step};
 use reseed_core::scan::{ScanError, installed_packages, scan};
 use reseed_core::system::System;
+use reseed_core::update;
 
 use crate::icons::AppIcon;
 use crate::style;
@@ -190,6 +191,12 @@ pub enum Message {
     ChooseRestoreFolder,
     /// `None` goes back to the usual folder.
     RestoreFolder(Option<PathBuf>),
+    MenuEntries(bool),
+    UpdateCheck(bool),
+    UpdateChecked(Result<Option<String>, String>),
+    /// Opens a web page in the browser.
+    Browse(String),
+    Browsed(String, bool),
     /// The folder dialog was closed without a choice.
     Nothing,
     Escape,
@@ -241,6 +248,8 @@ pub struct App {
     pub show: Show,
     /// Indexes of the backup entries the list shows.
     pub visible_entries: Vec<usize>,
+    /// A newer version of Reseed.
+    pub update: Option<String>,
     pub config: Config,
     /// Off in tests, which must not touch the settings of the user.
     persist: bool,
@@ -277,6 +286,7 @@ impl App {
             opened: None,
             show: Show::Missing,
             visible_entries: Vec::new(),
+            update: None,
             config,
             persist,
             quitting: false,
@@ -285,6 +295,7 @@ impl App {
         };
         let start = [
             app.rescan(),
+            app.check_update(),
             iced::system::theme().map(Message::SystemTheme),
             operation::focus(SEARCH),
             #[cfg(feature = "screenshot")]
@@ -597,7 +608,6 @@ impl App {
                 self.notice = None;
                 Task::none()
             }
-            // Too easy to press by accident to stop an installation.
             Message::Theme(theme) => {
                 self.config.theme = theme;
                 self.save_config();
@@ -635,7 +645,42 @@ impl App {
                 self.save_config();
                 self.rescan()
             }
+            Message::MenuEntries(on) => {
+                self.config.no_menu_entries = !on;
+                self.save_config();
+                Task::none()
+            }
+            Message::UpdateCheck(on) => {
+                self.config.no_update_check = !on;
+                self.update = None;
+                self.save_config();
+                self.check_update()
+            }
+            Message::UpdateChecked(result) => {
+                match result {
+                    // It may have been turned off meanwhile.
+                    Ok(version) if !self.config.no_update_check => self.update = version,
+                    Ok(_) => {}
+                    // Being offline is normal and nothing to bother the user with.
+                    Err(e) => eprintln!("could not look for a new version: {e}"),
+                }
+                Task::none()
+            }
+            Message::Browse(url) => {
+                let open = url.clone();
+                Task::perform(browse(open), move |ok| Message::Browsed(url.clone(), ok))
+            }
+            Message::Browsed(url, ok) => {
+                if !ok {
+                    self.notice = Some(Notice {
+                        ok: false,
+                        text: format!("Your browser could not be opened. The address is {url}"),
+                    });
+                }
+                Task::none()
+            }
             Message::Nothing => Task::none(),
+            // Too easy to press by accident to stop an installation.
             Message::Escape if self.installing() => Task::none(),
             Message::Escape if self.dialog.is_some() => self.update(Message::CloseDialog),
             Message::Rescan if self.scanning() => Task::none(),
@@ -688,6 +733,13 @@ impl App {
                 text: format!("The settings could not be saved: {e}"),
             });
         }
+    }
+
+    fn check_update(&self) -> Task<Message> {
+        if self.config.no_update_check || !self.persist {
+            return Task::none();
+        }
+        Task::perform(update::newer(), Message::UpdateChecked)
     }
 
     fn rescan(&mut self) -> Task<Message> {
@@ -828,7 +880,12 @@ impl App {
             .iter()
             .filter_map(|i| Some((self.entry(*i)?.0.name.as_str(), self.action(*i)?)))
             .collect();
-        let steps = restore::plan(&list, &self.config.restore_folder(), self.system.manager);
+        let steps = restore::plan(
+            &list,
+            &self.config.restore_folder(),
+            !self.config.no_menu_entries,
+            self.system.manager,
+        );
         if !steps.is_empty() {
             self.dialog = Some(Dialog::Review { steps, chosen });
         }
@@ -1226,6 +1283,12 @@ async fn choose_target(include_files: bool) -> Option<PathBuf> {
     Some(file.path().to_path_buf())
 }
 
+/// Whether the browser was started.
+async fn browse(url: String) -> bool {
+    let status = tokio::process::Command::new("xdg-open").arg(url).status();
+    status.await.is_ok_and(|s| s.success())
+}
+
 async fn choose_folder(title: &str) -> Option<PathBuf> {
     let dialog = rfd::AsyncFileDialog::new().set_title(title);
     Some(dialog.pick_folder().await?.path().to_path_buf())
@@ -1548,6 +1611,22 @@ mod tests {
         let _ = app.update(Message::RemoveFolder(0));
         let _ = app.update(Message::RemoveFolder(5));
         assert!(app.config.appimage_folders.is_empty());
+    }
+
+    #[test]
+    fn tells_about_new_versions() {
+        let mut app = app();
+        let _ = app.update(Message::UpdateChecked(Err("offline".into())));
+        assert!(app.update.is_none() && app.notice.is_none());
+        let _ = app.update(Message::UpdateChecked(Ok(Some("9.0.0".into()))));
+        assert_eq!(app.update.as_deref(), Some("9.0.0"));
+        let _ = app.update(Message::UpdateCheck(false));
+        // The answer to an earlier question.
+        let _ = app.update(Message::UpdateChecked(Ok(Some("9.0.0".into()))));
+        assert!(app.update.is_none() && app.config.no_update_check);
+
+        let _ = app.update(Message::Browsed("https://a".into(), false));
+        assert!(app.notice.is_some_and(|n| n.text.ends_with("https://a")));
     }
 
     #[test]

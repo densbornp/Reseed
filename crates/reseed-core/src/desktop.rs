@@ -79,7 +79,7 @@ pub fn read_dir(dir: &Path) -> Vec<DesktopEntry> {
 }
 
 /// Splits an `Exec` value into words, honouring double quotes and backslashes.
-fn split_command(command: &str) -> Vec<String> {
+pub(crate) fn split_command(command: &str) -> Vec<String> {
     let mut words = Vec::new();
     let mut word = String::new();
     let mut quoted = false;

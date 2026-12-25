@@ -423,27 +423,67 @@ pub enum Work {
     Command {
         program: String,
         args: Vec<String>,
-        /// Runs with root rights, so it can't be stopped halfway.
-        root: bool,
+    },
+    /// Installs system packages.
+    Packages {
+        /// Package manager and options. The packages follow.
+        install: Vec<String>,
+        packages: Vec<String>,
+        /// Root rights have to be requested first.
+        ask: bool,
+        /// If it fails, find and leave out the packages with a problem.
+        split: bool,
     },
     AppImage {
         from: AppImageSource,
         sha256: String,
         target: PathBuf,
+        /// Name for the application menu, if it should be added there.
+        menu: Option<String>,
     },
 }
 
 impl Step {
+    /// What else the user should know about it.
+    pub fn note(&self) -> Option<&'static str> {
+        let split = matches!(self.work, Work::Packages { split: true, .. });
+        split.then_some(
+            "If this fails, the same command is repeated with fewer packages at a time, to leave \
+             out only those with a problem.",
+        )
+    }
+
+    /// The system will ask for the password.
+    pub fn needs_password(&self) -> bool {
+        matches!(self.work, Work::Packages { ask: true, .. })
+    }
+
     /// The exact command, or what happens instead.
     pub fn describe(&self) -> String {
         match &self.work {
-            Work::Command { program, args, .. } => std::iter::once(program)
-                .chain(args)
-                .map(|w| quote(w))
-                .collect::<Vec<_>>()
-                .join(" "),
-            Work::AppImage { from, target, .. } => {
-                let target = target.display();
+            Work::Command { program, args } => line(std::iter::once(program).chain(args)),
+            Work::Packages {
+                install,
+                packages,
+                ask,
+                ..
+            } => {
+                let command = line(install.iter().chain(packages));
+                if *ask {
+                    format!("pkexec {command}")
+                } else {
+                    command
+                }
+            }
+            Work::AppImage {
+                from, target, menu, ..
+            } => {
+                let menu = if menu.is_some() {
+                    " and add it to the app menu"
+                } else {
+                    ""
+                };
+                let target = format!("{}{menu}", target.display());
                 match from {
                     AppImageSource::Backup(_) => format!("Unpack from the backup to {target}"),
                     AppImageSource::Url(url) => format!("Download {url} to {target}"),
@@ -461,7 +501,11 @@ impl Step {
     }
 }
 
-fn quote(word: &str) -> String {
+fn line<'a>(words: impl Iterator<Item = &'a String>) -> String {
+    words.map(|w| quote(w)).collect::<Vec<_>>().join(" ")
+}
+
+pub(crate) fn quote(word: &str) -> String {
     let plain = |c: char| c.is_ascii_alphanumeric() || "-_./:=+~@%,".contains(c);
     if !word.is_empty() && word.chars().all(plain) {
         word.to_string()
@@ -470,8 +514,14 @@ fn quote(word: &str) -> String {
     }
 }
 
-/// Turns actions into steps. `name` and action come from the chosen entries.
-pub fn plan(chosen: &[(&str, &Action)], folder: &Path, manager: Option<Manager>) -> Vec<Step> {
+/// Turns actions into steps. `name` and action come from the chosen entries. AppImages go to
+/// `folder` and, if wanted, into the application `menu`.
+pub fn plan(
+    chosen: &[(&str, &Action)],
+    folder: &Path,
+    menu: bool,
+    manager: Option<Manager>,
+) -> Vec<Step> {
     let mut packages = Vec::new();
     let mut remotes = BTreeMap::new();
     let mut flatpaks = Vec::new();
@@ -508,6 +558,7 @@ pub fn plan(chosen: &[(&str, &Action)], folder: &Path, manager: Option<Manager>)
                     from: from.clone(),
                     sha256: sha256.clone(),
                     target: folder.join(file_name),
+                    menu: menu.then(|| name.to_string()),
                 },
             }),
             Action::Unavailable(_) => {}
@@ -529,7 +580,6 @@ fn command(title: String, program: &str, args: &[&str]) -> Step {
         work: Work::Command {
             program: program.into(),
             args: args.iter().map(ToString::to_string).collect(),
-            root: false,
         },
     }
 }
@@ -548,25 +598,19 @@ fn add_flathub_step(scope: Scope) -> Step {
 /// All packages in one go, so the password is only needed once.
 fn package_step(manager: Manager, packages: Vec<String>, is_root: bool) -> Step {
     let count = packages.len();
-    // The full path, because pkexec shows and checks which program it runs.
     let (tool, options) = manager.install_command();
-    let mut program = tool;
-    let mut args: Vec<String> = Vec::new();
-    if !is_root {
-        program = "pkexec";
-        args.push(tool.into());
-    }
-    args.extend(options.into_iter().map(String::from));
-    args.extend(packages);
+    let install = std::iter::once(tool).chain(options).map(String::from);
     Step {
         title: format!(
             "Install {count} system {}",
             if count == 1 { "package" } else { "packages" }
         ),
-        work: Work::Command {
-            program: program.into(),
-            args,
-            root: true,
+        work: Work::Packages {
+            install: install.collect(),
+            // dnf leaves out packages with a problem by itself.
+            split: manager != Manager::Dnf && count > 1,
+            packages,
+            ask: !is_root,
         },
     }
 }
@@ -753,6 +797,7 @@ mod tests {
                 ("C", &gone),
             ],
             Path::new("/apps"),
+            true,
             None,
         );
         let text: Vec<_> = steps.iter().map(Step::describe).collect();
@@ -763,7 +808,7 @@ mod tests {
                  https://dl.flathub.org/repo/flathub.flatpakrepo",
                 "flatpak install --user --noninteractive --assumeyes flathub app/org.A/x86_64/stable",
                 "flatpak install --user --noninteractive --assumeyes flathub app/org.A/x86_64/stable",
-                "Unpack from the backup to /apps/My App.AppImage",
+                "Unpack from the backup to /apps/My App.AppImage and add it to the app menu",
             ]
         );
         let vim = |manager, root| package_step(manager, vec!["vim".into()], root).describe();

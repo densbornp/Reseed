@@ -14,6 +14,7 @@ use iced::widget::{
 use iced::{Alignment, Element, Length, Padding, Theme};
 use reseed_core::model::Source;
 use reseed_core::scan::ScanError;
+use reseed_core::update;
 
 use crate::app::{App, Message, Page, SEARCH, ScanState, index};
 use crate::icons::{Icon, icon};
@@ -74,6 +75,15 @@ impl App {
 
         container(
             bar.push(space::vertical())
+                .push(self.update.as_ref().map(|version| {
+                    nav(
+                        Icon::Link,
+                        format!("Get version {version}"),
+                        None,
+                        true,
+                        Message::Browse(update::page(version)),
+                    )
+                }))
                 .push(page(Icon::Settings, "Settings", Page::Settings))
                 .push(
                     container(text(&self.system.name).size(12).style(style::muted_text))
@@ -195,7 +205,7 @@ fn message<'a>(
 
 fn nav<'a>(
     symbol: Icon,
-    label: &'a str,
+    label: impl text::IntoFragment<'a>,
     count: Option<String>,
     selected: bool,
     on_press: Message,

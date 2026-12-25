@@ -3,6 +3,16 @@
 User-facing changes per version. The section of a version becomes the text of its GitHub
 release, so write it for users.
 
+## Unreleased
+
+- **App menu**: restored AppImages get a menu entry with their own name and icon. You can turn
+  this off in the settings, for example if another program already does it.
+- **Conflicts**: with apt, pacman and zypper, one package with a problem no longer stops all
+  others. Reseed finds it and leaves out only that one, and still asks for the password once.
+- **New versions**: Reseed tells you when there is a new version. For this it asks GitHub at
+  startup; you can turn that off in the settings.
+- The settings link to the project on GitHub.
+
 ## 0.1.0 - 2026-12-25
 
 First version.

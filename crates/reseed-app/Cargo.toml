@@ -37,7 +37,7 @@ license-file = ["../../LICENSE", "0"]
 section = "admin"
 priority = "optional"
 depends = "libc6, libxkbcommon0"
-recommends = "pkexec | policykit-1, libwayland-client0, libxkbcommon-x11-0, libx11-6, libxcursor1, libxi6, libxrandr2, libvulkan1 | libegl1"
+recommends = "pkexec | policykit-1, xdg-utils, libwayland-client0, libxkbcommon-x11-0, libx11-6, libxcursor1, libxi6, libxrandr2, libvulkan1 | libegl1"
 suggests = "flatpak"
 extended-description = "Saves which system packages, Flatpaks and AppImages are installed to one file, and installs what is missing on the same or another system."
 assets = [
@@ -80,6 +80,7 @@ assets = [
 # File names instead of package names, because openSUSE names its packages differently.
 [package.metadata.generate-rpm.recommends]
 "/usr/bin/pkexec" = "*"
+"/usr/bin/xdg-open" = "*"
 "libxkbcommon.so.0()(64bit)" = "*"
 "libxkbcommon-x11.so.0()(64bit)" = "*"
 "libwayland-client.so.0()(64bit)" = "*"

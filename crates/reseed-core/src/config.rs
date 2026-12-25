@@ -25,6 +25,10 @@ pub struct Config {
     pub appimage_folders: Vec<PathBuf>,
     /// Where restored AppImages go, if not to the usual folder.
     pub restore_folder: Option<PathBuf>,
+    /// Restored AppImages are not added to the application menu.
+    pub no_menu_entries: bool,
+    /// Don't ask GitHub for new versions of Reseed.
+    pub no_update_check: bool,
     /// Download links the user entered for AppImages that contain none.
     pub appimage_links: BTreeMap<PathBuf, String>,
 }
@@ -99,6 +103,8 @@ mod tests {
             theme: ThemeChoice::Dark,
             appimage_folders: vec!["/games".into()],
             restore_folder: Some("/apps".into()),
+            no_menu_entries: true,
+            no_update_check: true,
             appimage_links: [("/a.AppImage".into(), "https://example.org".into())].into(),
         };
         config.save_to(&path).unwrap();

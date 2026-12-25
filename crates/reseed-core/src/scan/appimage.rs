@@ -104,38 +104,59 @@ pub(crate) fn is_appimage(header: &[u8; 64]) -> bool {
     header.starts_with(b"\x7fELF") && matches!(&header[8..11], b"AI\x01" | b"AI\x02")
 }
 
+/// The table of sections in an ELF file.
+struct Sections {
+    offset: u64,
+    entry_size: u64,
+    count: u64,
+    /// Index of the section with the names of all others.
+    names: u64,
+}
+
+/// A little-endian number.
+fn num(bytes: &[u8], at: usize, len: usize) -> Option<u64> {
+    let bytes = bytes.get(at..at + len)?;
+    Some(bytes.iter().rev().fold(0, |n, b| n << 8 | u64::from(*b)))
+}
+
+fn sections(header: &[u8; 64]) -> Option<Sections> {
+    if header[5] != 1 {
+        return None; // Big-endian: no AppImages exist for such machines.
+    }
+    let (table, sizes) = if header[4] == 2 {
+        (num(header, 40, 8)?, 58)
+    } else {
+        (num(header, 32, 4)?, 46)
+    };
+    Some(Sections {
+        offset: table,
+        entry_size: num(header, sizes, 2)?,
+        count: num(header, sizes + 2, 2)?,
+        names: num(header, sizes + 4, 2)?,
+    })
+}
+
+/// Where the program that starts the AppImage ends and its file system begins.
+pub(crate) fn content_offset(header: &[u8; 64]) -> Option<u64> {
+    let s = sections(header)?;
+    s.offset.checked_add(s.entry_size * s.count)
+}
+
 /// Reads the ELF section `.upd_info`, where AppImages store their update source.
 fn update_info(file: &mut (impl Read + Seek), header: &[u8; 64]) -> Option<String> {
     const MAX: u64 = 64 * 1024;
     let is_64 = header[4] == 2;
-    if header[5] != 1 {
-        return None; // Big-endian: no AppImages exist for such machines.
-    }
-    let num = |b: &[u8], at: usize, len: usize| {
-        let bytes = b.get(at..at + len)?;
-        Some(bytes.iter().rev().fold(0u64, |n, b| n << 8 | u64::from(*b)))
-    };
+    let Sections {
+        offset: table,
+        entry_size,
+        count,
+        names: names_index,
+    } = sections(header)?;
     let mut read_at = |offset: u64, len: u64| {
         let mut buf = vec![0; usize::try_from(len.min(MAX)).ok()?];
         file.seek(SeekFrom::Start(offset)).ok()?;
         file.read_exact(&mut buf).ok()?;
         Some(buf)
-    };
-
-    let (table, entry_size, count, names_index) = if is_64 {
-        (
-            num(header, 40, 8)?,
-            num(header, 58, 2)?,
-            num(header, 60, 2)?,
-            num(header, 62, 2)?,
-        )
-    } else {
-        (
-            num(header, 32, 4)?,
-            num(header, 46, 2)?,
-            num(header, 48, 2)?,
-            num(header, 50, 2)?,
-        )
     };
     let sections = read_at(table, entry_size * count)?;
     let section = |i: u64| {

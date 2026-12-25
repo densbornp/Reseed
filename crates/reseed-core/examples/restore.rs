@@ -40,7 +40,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             action => chosen.push((name, action)),
         }
     }
-    let steps = plan(&chosen, &Config::default().restore_folder(), system.manager);
+    let steps = plan(
+        &chosen,
+        &Config::default().restore_folder(),
+        true,
+        system.manager,
+    );
     for step in &steps {
         println!("{}: {}", step.title, step.describe());
     }

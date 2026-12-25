@@ -2,7 +2,7 @@
 
 use iced::widget::{Column, column, container, progress_bar, row, scrollable, space, text};
 use iced::{Alignment, Element, Font, Length, Padding};
-use reseed_core::restore::{Step, Work};
+use reseed_core::restore::Step;
 
 use super::dialog::{cancel, close, hint};
 use super::{primary, programs};
@@ -13,9 +13,7 @@ use crate::style::{self, BOLD};
 impl App {
     /// Shows exactly what is going to happen.
     pub(super) fn review_steps<'a>(&'a self, steps: &'a [Step]) -> Element<'a, Message> {
-        let needs_password = steps
-            .iter()
-            .any(|s| matches!(&s.work, Work::Command { program, .. } if program == "pkexec"));
+        let needs_password = steps.iter().any(Step::needs_password);
         let list = Column::with_children(steps.iter().map(|step| {
             column![
                 text(&step.title).size(14).font(BOLD),
@@ -29,6 +27,7 @@ impl App {
                 .width(Length::Fill)
                 .style(style::terminal),
             ]
+            .push(step.note().map(|n| hint(n.into())))
             .spacing(6)
             .into()
         }))

@@ -3,7 +3,7 @@
 User-facing changes per version. The section of a version becomes the text of its GitHub
 release, so write it for users.
 
-## Unreleased
+## 0.3.0 - 2026-12-25
 
 - **Project pages**: a button next to each program opens the source code or website of its
   project. The addresses come from the installed programs themselves, so nothing is looked up on

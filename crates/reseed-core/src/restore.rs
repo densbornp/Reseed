@@ -5,14 +5,15 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::backup::{Backup, Entry, Kind};
-use crate::compare::same_manager;
+use crate::compare::same_kind;
+use crate::manager::{Found, debian_arch, is_generic};
 use crate::scan::{ScanError, output};
 use crate::system::{self, Manager, System};
 
 /// How a missing program can be installed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
-    /// "name.arch", known to the package manager.
+    /// Exactly as the package manager wants it on the command line.
     Package(String),
     Flatpak {
         scope: Scope,
@@ -69,8 +70,10 @@ pub enum Reason {
     NotFound,
     /// Nobody knows where it came from.
     NoSource,
-    /// The backup is from a system with another package manager.
-    OtherManager,
+    /// This system has no package with the name it had on another distribution.
+    NoMatch,
+    /// Reseed does not know the package manager of this system.
+    Unsupported,
 }
 
 impl Reason {
@@ -82,7 +85,8 @@ impl Reason {
             Self::NeedsFlatpak => "Needs Flatpak",
             Self::NotFound => "Not found",
             Self::NoSource => "By hand",
-            Self::OtherManager => "Other system",
+            Self::NoMatch => "No match",
+            Self::Unsupported => "Unsupported",
         }
     }
 
@@ -93,11 +97,14 @@ impl Reason {
                 format!("Set up the Flatpak remote {url} first, then rescan.")
             }
             Self::NeedsFlatpak => "Install Flatpak first, then rescan.".into(),
-            Self::NotFound => "It is no longer available from its source.".into(),
-            Self::NoSource => "Its download source is unknown. Install it by hand.".into(),
-            Self::OtherManager => {
-                "System packages can only be restored on the same family of distributions.".into()
+            Self::NotFound => {
+                "It is not available from its source. If this system is new, update its package \
+                 lists first, then rescan."
+                    .into()
             }
+            Self::NoSource => "Its download source is unknown. Install it by hand.".into(),
+            Self::NoMatch => "This distribution has no package with the same name.".into(),
+            Self::Unsupported => "System packages can't be installed on this distribution.".into(),
         }
     }
 }
@@ -112,67 +119,85 @@ pub async fn check(
         .iter()
         .filter_map(|i| Some((*i, backup.programs.get(*i)?)))
         .collect();
-    let same = same_manager(backup.system.manager, system.manager);
-    let (packages, flatpak) = tokio::join!(packages(&entries, same, system), flatpaks(&entries));
-    let (packages, flatpak) = (packages?, flatpak?);
+    let (packages, flatpak) =
+        tokio::try_join!(packages(&entries, backup, system), flatpaks(&entries))?;
     Ok(entries
         .into_iter()
         .map(|(i, entry)| (i, action(entry, &packages, &flatpak)))
         .collect())
 }
 
-/// What the package manager offers.
+/// What the package manager of this system offers.
 #[derive(Debug, Default)]
 struct Packages {
-    /// Same package manager as in the backup, and supported.
-    usable: bool,
-    /// "name.arch"
-    available: HashSet<String>,
+    manager: Option<Manager>,
+    /// The backup comes from the same kind of system.
+    same: bool,
+    /// Architecture of the computer that was backed up.
+    arch: String,
+    offers: HashSet<(String, String)>,
     repos: HashSet<String>,
 }
 
 async fn packages(
     entries: &[(usize, &Entry)],
-    same: bool,
+    backup: &Backup,
     system: &System,
 ) -> Result<Packages, ScanError> {
-    if !same || system.manager != Some(Manager::Dnf) {
-        return Ok(Packages::default());
-    }
-    let names: Vec<String> = entries
+    let mut packages = Packages {
+        manager: system.manager,
+        same: same_kind(&backup.system, system),
+        arch: backup.system.arch.clone(),
+        ..Packages::default()
+    };
+    let Some(manager) = system.manager else {
+        return Ok(packages);
+    };
+    let wanted: Vec<(String, Option<String>)> = entries
         .iter()
         .filter_map(|(_, e)| match &e.kind {
-            Kind::Native { package, arch, .. } => Some(format!("{package}.{arch}")),
+            Kind::Native { package, arch, .. } => {
+                let foreign = !packages.is_ordinary(arch);
+                Some((package.clone(), foreign.then(|| arch.clone())))
+            }
             _ => None,
         })
         .collect();
-    if names.is_empty() {
-        return Ok(Packages {
-            usable: true,
-            ..Packages::default()
-        });
+    if !wanted.is_empty() {
+        let (offers, repos) = tokio::try_join!(manager.offers(&wanted), manager.repos())?;
+        packages.offers = offers.into_iter().map(|f| (f.name, f.arch)).collect();
+        packages.repos = repos;
     }
-    let mut query = vec![
-        "-q",
-        "repoquery",
-        "--available",
-        "--qf",
-        "%{name}.%{arch}\\n",
-    ];
-    query.extend(names.iter().map(String::as_str));
-    let (available, repos) = tokio::join!(
-        output("dnf", &query, false),
-        output("dnf", &["-q", "repo", "list", "--enabled"], false),
-    );
-    let words = |text: String| {
-        let first = text.lines().filter_map(|l| l.split_whitespace().next());
-        first.map(str::to_string).collect()
-    };
-    Ok(Packages {
-        usable: true,
-        available: words(available?),
-        repos: words(repos?),
-    })
+    Ok(packages)
+}
+
+impl Packages {
+    /// The package was made for the computer it ran on, not for e.g. 32-bit programs.
+    fn is_ordinary(&self, arch: &str) -> bool {
+        is_generic(arch) || arch == self.arch || arch == debian_arch(&self.arch)
+    }
+
+    /// How to install a package of the backup here.
+    fn find(&self, manager: Manager, name: &str, arch: &str) -> Option<String> {
+        let offered = |arch: &str| {
+            self.offers
+                .contains(&(name.to_string(), arch.to_string()))
+                .then(|| manager.spec(name, arch))
+        };
+        if self.is_ordinary(arch) {
+            offered(manager.native_arch())
+                .or_else(|| ["noarch", "all", "any"].into_iter().find_map(offered))
+        } else if self.same {
+            offered(arch)
+        } else {
+            None
+        }
+    }
+}
+
+/// Installs a package that the user picked instead of the original one.
+pub fn replacement(found: &Found, manager: Manager) -> Action {
+    Action::Package(manager.spec(&found.name, &found.arch))
 }
 
 #[derive(Debug, Default)]
@@ -271,18 +296,18 @@ fn action(entry: &Entry, packages: &Packages, flatpaks: &Flatpaks) -> Action {
             arch,
             repo,
         } => {
-            let id = format!("{package}.{arch}");
-            if !packages.usable {
-                Action::Unavailable(Reason::OtherManager)
-            } else if packages.available.contains(&id) {
-                Action::Package(id)
-            } else {
-                Action::Unavailable(match repo {
-                    None => Reason::NoSource,
-                    Some(repo) if !packages.repos.contains(repo) => Reason::NeedsRepo(repo.clone()),
-                    Some(_) => Reason::NotFound,
-                })
+            let Some(manager) = packages.manager else {
+                return Action::Unavailable(Reason::Unsupported);
+            };
+            if let Some(spec) = packages.find(manager, package, arch) {
+                return Action::Package(spec);
             }
+            Action::Unavailable(match repo {
+                _ if !packages.same => Reason::NoMatch,
+                None => Reason::NoSource,
+                Some(repo) if !packages.repos.contains(repo) => Reason::NeedsRepo(repo.clone()),
+                Some(_) => Reason::NotFound,
+            })
         }
         Kind::Flatpak {
             app_id,
@@ -458,7 +483,7 @@ pub fn appimage_folder() -> PathBuf {
 }
 
 /// Turns actions into steps. `name` and action come from the chosen entries.
-pub fn plan(chosen: &[(&str, &Action)], folder: &Path) -> Vec<Step> {
+pub fn plan(chosen: &[(&str, &Action)], folder: &Path, manager: Option<Manager>) -> Vec<Step> {
     let mut packages = Vec::new();
     let mut remotes = BTreeMap::new();
     let mut flatpaks = Vec::new();
@@ -501,8 +526,8 @@ pub fn plan(chosen: &[(&str, &Action)], folder: &Path) -> Vec<Step> {
         }
     }
     let mut steps = Vec::new();
-    if !packages.is_empty() {
-        steps.push(dnf_step(packages, is_root()));
+    if let Some(manager) = manager.filter(|_| !packages.is_empty()) {
+        steps.push(package_step(manager, packages, is_root()));
     }
     steps.extend(remotes.into_values());
     steps.extend(flatpaks);
@@ -533,31 +558,25 @@ fn add_flathub_step(scope: Scope) -> Step {
 }
 
 /// All packages in one go, so the password is only needed once.
-fn dnf_step(packages: Vec<String>, is_root: bool) -> Step {
+fn package_step(manager: Manager, packages: Vec<String>, is_root: bool) -> Step {
     let count = packages.len();
-    // One package with a conflict must not stop all others.
-    let mut args: Vec<String> = [
-        "install",
-        "--assumeyes",
-        "--skip-broken",
-        "--skip-unavailable",
-    ]
-    .map(String::from)
-    .into();
-    args.extend(packages);
-    let mut program = "dnf".to_string();
+    // The full path, because pkexec shows and checks which program it runs.
+    let (tool, options) = manager.install_command();
+    let mut program = tool;
+    let mut args: Vec<String> = Vec::new();
     if !is_root {
-        // pkexec needs the full path to show and check the right program.
-        args.insert(0, "/usr/bin/dnf".into());
-        program = "pkexec".into();
+        program = "pkexec";
+        args.push(tool.into());
     }
+    args.extend(options.into_iter().map(String::from));
+    args.extend(packages);
     Step {
         title: format!(
             "Install {count} system {}",
             if count == 1 { "package" } else { "packages" }
         ),
         work: Work::Command {
-            program,
+            program: program.into(),
             args,
             root: true,
         },
@@ -583,39 +602,65 @@ mod tests {
         }
     }
 
-    #[test]
-    fn packages_need_an_exact_match() {
-        let packages = Packages {
-            usable: true,
-            available: ["vim.x86_64".to_string()].into(),
+    fn offers(manager: Manager, same: bool, list: &[(&str, &str)]) -> Packages {
+        Packages {
+            manager: Some(manager),
+            same,
+            arch: std::env::consts::ARCH.into(),
+            offers: list
+                .iter()
+                .map(|(n, a)| (n.to_string(), a.to_string()))
+                .collect(),
             repos: ["fedora".to_string()].into(),
+        }
+    }
+
+    fn package(name: &str, arch: &str, repo: Option<&str>, packages: &Packages) -> Action {
+        let kind = Kind::Native {
+            package: name.into(),
+            arch: arch.into(),
+            repo: repo.map(String::from),
         };
-        let check = |name: &str, repo: Option<&str>, packages: &Packages| {
-            let kind = Kind::Native {
-                package: name.into(),
-                arch: "x86_64".into(),
-                repo: repo.map(String::from),
-            };
-            action(&entry(kind), packages, &Flatpaks::default())
-        };
+        action(&entry(kind), packages, &Flatpaks::default())
+    }
+
+    const ARCH: &str = std::env::consts::ARCH;
+
+    #[test]
+    fn explains_missing_packages() {
+        let here = offers(Manager::Dnf, true, &[("vim", ARCH), ("steam", "i686")]);
+        let yes = |s: String| Action::Package(s);
         let no = Action::Unavailable;
+        let check = |name, arch, repo| package(name, arch, repo, &here);
         assert_eq!(
-            check("vim", Some("updates"), &packages),
-            Action::Package("vim.x86_64".into())
+            check("vim", ARCH, Some("updates")),
+            yes(format!("vim.{ARCH}"))
         );
+        assert_eq!(check("steam", "i686", None), yes("steam.i686".into()));
+        assert_eq!(check("steam", ARCH, Some("fedora")), no(Reason::NotFound));
+        assert_eq!(check("old", ARCH, Some("fedora")), no(Reason::NotFound));
         assert_eq!(
-            check("old", Some("fedora"), &packages),
-            no(Reason::NotFound)
-        );
-        assert_eq!(
-            check("brave", Some("brave"), &packages),
+            check("brave", ARCH, Some("brave")),
             no(Reason::NeedsRepo("brave".into()))
         );
-        assert_eq!(check("local", None, &packages), no(Reason::NoSource));
+        assert_eq!(check("local", ARCH, None), no(Reason::NoSource));
         assert_eq!(
-            check("vim", None, &Packages::default()),
-            no(Reason::OtherManager)
+            package("vim", ARCH, None, &Packages::default()),
+            no(Reason::Unsupported)
         );
+    }
+
+    #[test]
+    fn matches_names_across_distributions() {
+        let native = Manager::Apt.native_arch();
+        let here = offers(Manager::Apt, false, &[("vim", native), ("steam", "i386")]);
+        let yes = |s: &str| Action::Package(s.into());
+        let no = Action::Unavailable(Reason::NoMatch);
+        assert_eq!(package("vim", ARCH, Some("fedora"), &here), yes("vim"));
+        // Was independent of the architecture there, but isn't here.
+        assert_eq!(package("vim", "noarch", None, &here), yes("vim"));
+        assert_eq!(package("steam", "i686", None, &here), no);
+        assert_eq!(package("vim-enhanced", ARCH, Some("fedora"), &here), no);
     }
 
     #[test]
@@ -720,6 +765,7 @@ mod tests {
                 ("C", &gone),
             ],
             Path::new("/apps"),
+            None,
         );
         let text: Vec<_> = steps.iter().map(Step::describe).collect();
         assert_eq!(
@@ -732,10 +778,16 @@ mod tests {
                 "Unpack from the backup to /apps/My App.AppImage",
             ]
         );
+        let vim = |manager, root| package_step(manager, vec!["vim".into()], root).describe();
         assert_eq!(
-            dnf_step(vec!["vim.x86_64".into()], false).describe(),
-            "pkexec /usr/bin/dnf install --assumeyes --skip-broken --skip-unavailable vim.x86_64"
+            vim(Manager::Pacman, false),
+            "pkexec /usr/bin/pacman -S --needed --noconfirm vim"
         );
+        assert_eq!(
+            vim(Manager::Zypper, true),
+            "/usr/bin/zypper --non-interactive install vim"
+        );
+        assert!(vim(Manager::Apt, false).ends_with("--force-confold vim"));
     }
 
     #[test]

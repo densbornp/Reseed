@@ -127,6 +127,7 @@ impl App {
             (_, Some(Action::Unavailable(reason))) => {
                 (reason.label(), Tone::Problem, Some(reason.explain()))
             }
+            (_, Some(_)) if self.replacement(i).is_some() => ("Replaced", Tone::Ready, None),
             (_, Some(_)) => ("Available", Tone::Ready, None),
             _ if checking => ("Checking…", Tone::Unknown, None),
             (Some(false), None) => ("Missing", Tone::Problem, None),
@@ -135,7 +136,10 @@ impl App {
         let info = Info {
             icon: self.icons.get(entry.technical_name()),
             name: &entry.name,
-            technical_name: entry.technical_name().to_string(),
+            technical_name: match self.replacement(i) {
+                Some(found) => format!("{} → {}", entry.technical_name(), found.name),
+                None => entry.technical_name().to_string(),
+            },
             summary: &entry.summary,
             version: &entry.version,
             origin: origin(entry),
@@ -147,7 +151,18 @@ impl App {
             },
         };
         let mut label = badge(status, style::status(tone));
-        if let Some(reason) = reason {
+        if self.replacement(i).is_some() && self.replaceable(i) {
+            // The row itself ticks, so changing the choice needs its own place.
+            label = button(label)
+                .padding(0)
+                .style(style::plain_row)
+                .on_press(Message::Find(i))
+                .into();
+        }
+        if let Some(mut reason) = reason {
+            if self.replaceable(i) {
+                reason.push_str(" Click to search for a replacement.");
+            }
             label = tooltip(
                 label,
                 container(text(reason).size(12))
@@ -160,9 +175,16 @@ impl App {
         }
         let trailing = container(label).width(98).align_x(Alignment::End);
         let installable = self.installable(i);
-        let toggle = installable.then_some(Message::ToggleEntry(i));
+        let replaceable = self.replaceable(i);
+        let on_press = if installable {
+            Some(Message::ToggleEntry(i))
+        } else {
+            replaceable.then_some(Message::Find(i))
+        };
         let leading = if installable {
-            tick(self.is_chosen(i), toggle.clone())
+            tick(self.is_chosen(i), on_press.clone())
+        } else if replaceable {
+            icon(Icon::Search, 17.0, style::muted).into()
         } else {
             space::horizontal().width(17).into()
         };
@@ -170,12 +192,12 @@ impl App {
             .padding(0)
             .width(Length::Fill)
             .height(Length::Fill)
-            .style(if installable {
+            .style(if on_press.is_some() {
                 style::row
             } else {
                 style::plain_row
             })
-            .on_press_maybe(toggle)
+            .on_press_maybe(on_press)
             .into()
     }
 }

@@ -14,6 +14,14 @@ pub enum Manager {
 }
 
 impl Manager {
+    /// A command that every system with this package manager has.
+    fn tool(self) -> &'static str {
+        match self {
+            Self::Apt => "apt-get",
+            other => other.label(),
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Dnf => "dnf",
@@ -61,7 +69,7 @@ impl System {
                 id if id.starts_with("opensuse-") => Some(Manager::Zypper),
                 _ => None,
             })
-            .filter(|m| has(m.label()));
+            .filter(|m| has(m.tool()));
         Self {
             name: get("PRETTY_NAME").unwrap_or_else(|| "Linux".into()),
             manager,

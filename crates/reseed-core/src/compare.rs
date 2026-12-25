@@ -2,9 +2,9 @@
 
 use std::collections::HashSet;
 
-use crate::backup::{Entry, Kind};
+use crate::backup::{Entry, Kind, MadeOn};
 use crate::model::{Origin, Program};
-use crate::system::Manager;
+use crate::system::System;
 
 /// Everything installed on this system, in a form that is quick to look up.
 #[derive(Debug, Clone, Default)]
@@ -50,11 +50,15 @@ impl Installed {
         installed
     }
 
-    /// `same_manager`: the backup comes from a system with the same package manager.
-    /// Otherwise only package names are compared, as architectures are named differently.
-    pub fn contains(&self, entry: &Entry, same_manager: bool) -> bool {
+    pub fn has_package(&self, name: &str) -> bool {
+        self.package_names.contains(name)
+    }
+
+    /// `same_kind`: see the function of that name. Otherwise only package names are
+    /// compared, as architectures are named differently.
+    pub fn contains(&self, entry: &Entry, same_kind: bool) -> bool {
         match &entry.kind {
-            Kind::Native { package, arch, .. } if same_manager => {
+            Kind::Native { package, arch, .. } if same_kind => {
                 self.packages.contains(&format!("{package}.{arch}"))
             }
             Kind::Native { package, .. } => self.package_names.contains(package),
@@ -69,8 +73,11 @@ impl Installed {
     }
 }
 
-pub fn same_manager(a: Option<Manager>, b: Option<Manager>) -> bool {
-    a.is_some() && a == b
+/// Packages have the same names and architectures on both systems.
+pub fn same_kind(backup: &MadeOn, system: &System) -> bool {
+    backup.manager.is_some()
+        && backup.manager == system.manager
+        && backup.arch == std::env::consts::ARCH
 }
 
 #[cfg(test)]

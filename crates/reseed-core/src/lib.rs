@@ -7,6 +7,7 @@ pub mod config;
 pub mod desktop;
 pub mod icon;
 pub mod install;
+pub mod manager;
 pub mod model;
 pub mod restore;
 pub mod scan;

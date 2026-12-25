@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use reseed_core::backup::load;
-use reseed_core::compare::{Installed, same_manager};
+use reseed_core::compare::{Installed, same_kind};
 use reseed_core::install::{Stop, run};
 use reseed_core::model::Source;
 use reseed_core::restore::{Action, appimage_folder, check, plan};
@@ -24,7 +24,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             programs.extend(scan(source, &system).await.unwrap_or_default());
         }
         let here = Installed::new(&installed_packages(&system).await?, &programs);
-        let same = same_manager(backup.system.manager, system.manager);
+        let same = same_kind(&backup.system, &system);
         let list = backup.programs.iter().enumerate();
         let missing = list.filter(|(_, e)| !here.contains(e, same));
         Ok::<Vec<usize>, Box<dyn std::error::Error>>(missing.map(|(i, _)| i).collect())
@@ -39,7 +39,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             action => chosen.push((name, action)),
         }
     }
-    let steps = plan(&chosen, &appimage_folder());
+    let steps = plan(&chosen, &appimage_folder(), system.manager);
     for step in &steps {
         println!("{}: {}", step.title, step.describe());
     }

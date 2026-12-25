@@ -10,9 +10,10 @@ use iced::keyboard::{self, Key, key::Named};
 use iced::widget::{operation, scrollable};
 use iced::{Subscription, Task, Theme, theme::Mode};
 use reseed_core::backup::{self, Backup, BackupError, Entry, Progress, Request};
-use reseed_core::compare::{Installed, same_manager};
+use reseed_core::compare::{Installed, same_kind};
 use reseed_core::config::Config;
 use reseed_core::install::{self, Event, Stop};
+use reseed_core::manager::Found;
 use reseed_core::model::{Origin, Program, Source};
 use reseed_core::restore::{self, Action, Step};
 use reseed_core::scan::{ScanError, installed_packages, scan};
@@ -23,6 +24,7 @@ use crate::style;
 
 pub const SEARCH: &str = "search";
 pub const LIST: &str = "list";
+pub const FIND: &str = "find";
 
 /// One row of the list: the program and its icon, loaded and ready to draw.
 #[derive(Debug, Clone)]
@@ -67,6 +69,21 @@ pub enum Dialog {
         chosen: Vec<usize>,
     },
     Installing(Install),
+    /// Searching a package to install instead of a missing one.
+    Find(Find),
+}
+
+pub struct Find {
+    /// Index of the entry to replace.
+    pub entry: usize,
+    pub query: String,
+    pub results: Results,
+}
+
+pub enum Results {
+    Searching,
+    Done(Vec<Found>),
+    Failed(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -112,6 +129,8 @@ pub struct Opened {
     pub check: Check,
     /// Entries that can be installed but shouldn't be.
     unticked: HashSet<usize>,
+    /// Packages the user picked instead of the original ones.
+    replacements: HashMap<usize, (Found, Action)>,
 }
 
 #[derive(Debug, Clone)]
@@ -145,6 +164,17 @@ pub enum Message {
     },
     ToggleEntry(usize),
     ToggleShownEntries(bool),
+    /// Opens the search for a replacement of an entry.
+    Find(usize),
+    FindInput(String),
+    FindNow,
+    FindDone {
+        run: u32,
+        result: Result<Vec<Found>, ScanError>,
+    },
+    Replace(Found),
+    /// Goes back to the original package.
+    KeepOriginal,
     Review,
     Install,
     Installing(Event),
@@ -192,6 +222,7 @@ pub struct App {
     /// The list of system packages has arrived or failed.
     packages_done: bool,
     check_run: u32,
+    find_run: u32,
     /// Icons of installed programs by technical name, for entries of a backup.
     pub icons: HashMap<String, AppIcon>,
     pub dialog: Option<Dialog>,
@@ -227,6 +258,7 @@ impl App {
             packages: None,
             packages_done: false,
             check_run: 0,
+            find_run: 0,
             icons: HashMap::new(),
             dialog: None,
             notice: None,
@@ -414,6 +446,7 @@ impl App {
                             installed: Vec::new(),
                             check: Check::Waiting,
                             unticked: HashSet::new(),
+                            replacements: HashMap::new(),
                             backup,
                         });
                     }
@@ -456,6 +489,62 @@ impl App {
                             opened.unticked.insert(i);
                         }
                     }
+                }
+                Task::none()
+            }
+            Message::Find(i) => {
+                let Some((entry, _)) = self.entry(i).filter(|_| self.replaceable(i)) else {
+                    return Task::none();
+                };
+                // Distributions split programs differently, so the name people use finds
+                // more than the name of the package.
+                let query = if entry.app {
+                    entry.name.to_lowercase()
+                } else {
+                    entry.technical_name().to_string()
+                };
+                self.dialog = Some(Dialog::Find(Find {
+                    entry: i,
+                    query,
+                    results: Results::Searching,
+                }));
+                Task::batch([self.find(), operation::focus(FIND)])
+            }
+            Message::FindInput(text) => {
+                if let Some(Dialog::Find(find)) = &mut self.dialog {
+                    find.query = text;
+                }
+                Task::none()
+            }
+            Message::FindNow => self.find(),
+            Message::FindDone { run, result } => {
+                if run == self.find_run
+                    && let Some(Dialog::Find(find)) = &mut self.dialog
+                {
+                    find.results = match result {
+                        Ok(found) => Results::Done(found),
+                        Err(e) => Results::Failed(e.to_string()),
+                    };
+                }
+                Task::none()
+            }
+            Message::Replace(found) => {
+                if let (Some(Dialog::Find(find)), Some(opened), Some(manager)) =
+                    (&self.dialog, &mut self.opened, self.system.manager)
+                {
+                    let action = restore::replacement(&found, manager);
+                    opened.replacements.insert(find.entry, (found, action));
+                    opened.unticked.remove(&find.entry);
+                    self.dialog = None;
+                    self.refresh();
+                }
+                Task::none()
+            }
+            Message::KeepOriginal => {
+                if let (Some(Dialog::Find(find)), Some(opened)) = (&self.dialog, &mut self.opened) {
+                    opened.replacements.remove(&find.entry);
+                    self.dialog = None;
+                    self.refresh();
                 }
                 Task::none()
             }
@@ -600,12 +689,45 @@ impl App {
         )
     }
 
+    fn find(&mut self) -> Task<Message> {
+        let (Some(Dialog::Find(find)), Some(manager)) = (&mut self.dialog, self.system.manager)
+        else {
+            return Task::none();
+        };
+        find.results = Results::Searching;
+        self.find_run += 1;
+        let run = self.find_run;
+        let query = find.query.clone();
+        Task::perform(async move { manager.search(&query).await }, move |result| {
+            Message::FindDone { run, result }
+        })
+    }
+
     /// The missing entry can be installed, and how.
     pub fn action(&self, i: usize) -> Option<&Action> {
-        match &self.opened.as_ref()?.check {
-            Check::Done(actions) => actions.get(&i),
+        let opened = self.opened.as_ref()?;
+        match &opened.check {
+            Check::Done(actions) => {
+                let replaced = opened.replacements.get(&i).map(|(_, action)| action);
+                replaced.or_else(|| actions.get(&i))
+            }
             _ => None,
         }
+    }
+
+    pub fn replacement(&self, i: usize) -> Option<&Found> {
+        Some(&self.opened.as_ref()?.replacements.get(&i)?.0)
+    }
+
+    /// The user can search for another package instead.
+    pub fn replaceable(&self, i: usize) -> bool {
+        let is_package = self
+            .entry(i)
+            .is_some_and(|(e, installed)| e.source() == Source::Native && installed == Some(false));
+        is_package
+            && self.system.manager.is_some()
+            && (self.replacement(i).is_some()
+                || matches!(self.action(i), Some(Action::Unavailable(_))))
     }
 
     pub fn installable(&self, i: usize) -> bool {
@@ -637,7 +759,7 @@ impl App {
             .iter()
             .filter_map(|i| Some((self.entry(*i)?.0.name.as_str(), self.action(*i)?)))
             .collect();
-        let steps = restore::plan(&list, &restore::appimage_folder());
+        let steps = restore::plan(&list, &restore::appimage_folder(), self.system.manager);
         if !steps.is_empty() {
             self.dialog = Some(Dialog::Review { steps, chosen });
         }
@@ -885,12 +1007,13 @@ impl App {
             .map(|i| &i.program);
         let empty = HashSet::new();
         let here = Installed::new(self.packages.as_ref().unwrap_or(&empty), programs);
-        let same = same_manager(opened.backup.system.manager, self.system.manager);
+        let same = same_kind(&opened.backup.system, &self.system);
         opened.installed = opened
             .backup
             .programs
             .iter()
-            .map(|entry| {
+            .enumerate()
+            .map(|(i, entry)| {
                 let known = match entry.source() {
                     Source::Native => self.packages.is_some(),
                     source => match &self.scans[index(source)] {
@@ -900,7 +1023,11 @@ impl App {
                         ScanState::Running => false,
                     },
                 };
-                known.then(|| here.contains(entry, same))
+                let replaced = || {
+                    let other = opened.replacements.get(&i);
+                    other.is_some_and(|(found, _)| here.has_package(&found.name))
+                };
+                known.then(|| here.contains(entry, same) || replaced())
             })
             .collect();
 
@@ -1278,6 +1405,53 @@ mod tests {
             result: Ok(HashMap::new()),
         });
         assert_eq!(app.chosen(), [1]);
+    }
+
+    #[test]
+    fn a_replacement_can_be_picked_and_undone() {
+        let mut app = restoring();
+        app.system.manager = Some(reseed_core::system::Manager::Pacman);
+        let _ = app.update(Message::Find(2));
+        assert!(app.dialog.is_none(), "Flatpaks have no replacement");
+        let _ = app.update(Message::Find(1));
+        assert!(app.dialog.is_none(), "available anyway");
+
+        let gone = Action::Unavailable(restore::Reason::NoMatch);
+        app.opened.as_mut().unwrap().check = Check::Done([(1, gone)].into());
+        assert!(app.chosen().is_empty());
+        let _ = app.update(Message::Find(1));
+        let found = Found {
+            name: "gvim".into(),
+            arch: "x86_64".into(),
+            summary: String::new(),
+        };
+        let _ = app.update(Message::FindDone {
+            run: app.find_run - 1,
+            result: Ok(vec![]),
+        });
+        assert!(
+            matches!(&app.dialog, Some(Dialog::Find(f)) if matches!(f.results, Results::Searching))
+        );
+        let _ = app.update(Message::Replace(found));
+        assert_eq!(app.chosen(), [1]);
+        assert_eq!(app.action(1), Some(&package("gvim")));
+
+        let _ = app.update(Message::Find(1));
+        let _ = app.update(Message::KeepOriginal);
+        assert!(app.chosen().is_empty());
+
+        // Counts as installed once the replacement is there.
+        let _ = app.update(Message::Find(1));
+        let _ = app.update(Message::Replace(Found {
+            name: "gvim".into(),
+            arch: "x86_64".into(),
+            summary: String::new(),
+        }));
+        let _ = app.update(Message::Packages {
+            run: app.run,
+            result: Ok(["gvim.x86_64".to_string()].into()),
+        });
+        assert_eq!(app.entry(1).unwrap().1, Some(true));
     }
 
     #[test]

@@ -6,14 +6,25 @@ same or another system. Native desktop app written in Rust with
 
 ## Status
 
-Early development. Reseed can back up your programs and restore them on Fedora and its
-relatives. On other distributions only Flatpaks and AppImages work so far.
+Early development. Reseed can back up your programs and restore them, also on another
+distribution. There are no finished packages to download yet.
 
 - [x] 1. List programs: dnf packages, Flatpaks and AppImages
 - [x] 2. Export and import backups
 - [x] 3. Restore on Fedora
-- [ ] 4. apt, pacman and zypper, and restoring across distributions
+- [x] 4. apt, pacman and zypper, and restoring across distributions
 - [ ] 5. Packages and releases
+
+## Distributions
+
+| Family | Package manager | Tested with |
+| --- | --- | --- |
+| Fedora, RHEL and relatives | dnf 4 and 5 | Fedora 45, AlmaLinux 9 |
+| Debian, Ubuntu and relatives | apt | Debian 13 |
+| Arch and relatives | pacman | Arch Linux |
+| openSUSE | zypper | Tumbleweed |
+
+Flatpaks and AppImages work on all others too.
 
 ## Build and run
 
@@ -29,7 +40,7 @@ The finished program is `target/release/reseed`.
 
 | Source | Listed |
 | --- | --- |
-| System packages | What you or the installer asked for, without automatic dependencies. dnf only for now. |
+| System packages | What you or the installer asked for, without automatic dependencies. |
 | Flatpak | Apps from user and system installations, without runtimes |
 | AppImage | Files in `~/AppImages`, `~/Applications`, `~/.local/bin`, `~/bin`, `~/Desktop`, `~/Downloads` and `/opt`, and AppImages started by your own menu entries |
 
@@ -55,10 +66,13 @@ commands and downloads, and only starts after you confirm.
 
 | Source | How |
 | --- | --- |
-| System packages | One `dnf install` through `pkexec`, which asks for your password |
+| System packages | One installation with your package manager through `pkexec`, which asks for your password |
 | Flatpak | From the same remote, for you or the whole system as before. Flathub is set up if it is missing. |
 | AppImage | From the backup, its update information or your link, into `~/AppImages` (or `~/Applications` if only that exists) |
 
+- On another distribution, system packages with the same name are found by themselves. For all
+  others, click the row to search for a replacement.
+- Packages from the AUR are listed, but have to be installed by hand.
 - Programs are installed in their current version, not the one from the backup.
 - Restoring never removes programs and never replaces AppImages.
 - Missing package repositories and Flatpak remotes other than Flathub are only named: adding
@@ -77,7 +91,8 @@ commands and downloads, and only starts after you confirm.
 
 ## Development
 
-- `crates/reseed-core`: finds programs, reads and writes backups, no GUI code
+- `crates/reseed-core`: finds and installs programs, reads and writes backups, no GUI code.
+  Each package manager has its own file in `src/manager`.
 - `crates/reseed-app`: the desktop app
 
 ```bash

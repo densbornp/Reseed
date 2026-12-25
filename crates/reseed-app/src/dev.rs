@@ -5,7 +5,7 @@
 //! ```
 //! Scenes: `main` (default), `all` (all packages, scrolled down), `appimage`, `search`,
 //! `dialog`, `save` and `restore`. `save` writes the backup `RESEED_FILE` with AppImage files,
-//! `restore` opens it, `review` also plans the installation
+//! `restore` opens it, `find` also searches a replacement, `review` also plans the installation
 //! and `install` REALLY INSTALLS its missing programs.
 //! `RESEED_THEME=light|dark` overrides the system theme.
 
@@ -46,6 +46,12 @@ pub fn scene(app: &mut App) -> Task<Message> {
             app.update(Message::Save(file()))
         }
         Ok("restore") => app.update(Message::Open(file())),
+        Ok("find") => {
+            let find = Task::perform(tokio::time::sleep(Duration::from_secs(4)), |()| {
+                Message::Find(0)
+            });
+            Task::batch([app.update(Message::Open(file())), find])
+        }
         Ok(scene @ ("review" | "install")) => {
             let later = |seconds, message| {
                 Task::perform(

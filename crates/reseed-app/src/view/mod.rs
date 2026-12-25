@@ -1,6 +1,7 @@
 //! The window: navigation on the left, the current page on the right.
 
 mod dialog;
+mod find;
 mod install;
 mod installed;
 mod list;
@@ -159,7 +160,7 @@ impl App {
         let reason = match error {
             // Nothing is wrong if Flatpak isn't used here.
             ScanError::NotInstalled if source != Source::Native => return None,
-            ScanError::Unsupported(_) => format!("{error}. Flatpaks and AppImages still work."),
+            ScanError::Unsupported => format!("{error}. Flatpaks and AppImages still work."),
             _ => format!("{} could not be listed: {error}", source_name(source)),
         };
         Some(message(Icon::Alert, reason, None, style::notice))

@@ -3,6 +3,12 @@
 User-facing changes per version. The section of a version becomes the text of its GitHub
 release, so write it for users.
 
+## Unreleased
+
+- **Signed updates**: Reseed only installs new versions of itself that are signed with the
+  project's key. The key is not stored on GitHub, so access to the project there is not enough to
+  publish a harmful update.
+
 ## 1.0.0 - 2026-12-25
 
 - **Updates**: Reseed can install new versions of itself. "Get version …" downloads the right

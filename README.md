@@ -73,8 +73,18 @@ your system. You can turn this off in **Settings**.
 | `.AppImage` | Replacing the file. It keeps its name. |
 | `.tar.gz` or built from source | Not possible; the button opens the web page of the release |
 
-Downloads are checked with the `SHA256SUMS.txt` of the release. The packages have no signature,
-so this protects against damaged downloads, but not if somebody takes over the GitHub project.
+Reseed only installs updates that are signed with the project's key, which is not stored on
+GitHub. So an update can't be replaced by somebody who gets access to the GitHub project.
+Reseed 1.0.0 does not check this yet.
+
+You can check downloads yourself with [minisign](https://jedisct1.github.io/minisign/) 2 and
+the key in [`packaging/reseed.pub`](packaging/reseed.pub). Releases up to 1.0.0 have no
+signature.
+
+```bash
+minisign -V -p reseed.pub -m SHA256SUMS.txt     # needs SHA256SUMS.txt.minisig2 next to it
+sha256sum --check --ignore-missing SHA256SUMS.txt
+```
 
 ## Backups
 

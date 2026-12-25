@@ -3,7 +3,7 @@
 User-facing changes per version. The section of a version becomes the text of its GitHub
 release, so write it for users.
 
-## Unreleased
+## 1.2.0 - 2026-12-25
 
 - **Remove the shell setup**: "Remove…" on the page "Shell" removes zsh, Oh My Zsh, its plugins,
   Starship and Nerd Fonts again. You choose which, and see all steps first. Files in your home
